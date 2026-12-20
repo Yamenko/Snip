@@ -1375,20 +1375,63 @@ std::vector<Brick> SnippetStore::getTrashBricks() {
     return buildForest(std::move(out), true);
 }
 
-int SnippetStore::addEmptyBrick(int bookmark_id, BrickGeometry geometry, BrickStyle style) {
+int SnippetStore::addBrick(const BrickDraft& draft) {
     last_error_.clear();
     if (!ensureOpen()) {
+        return -1;
+    }
+    const bool has_snippet = !draft.title.empty() || !draft.body.empty();
+    if (has_snippet && (strutil::trim(draft.title).empty() || draft.body.empty())) {
+        last_error_ = "Название и тело команды не могут быть пустыми";
         return -1;
     }
     if (!beginWrite()) {
         return -1;
     }
-    const int id = insertBrick(bookmark_id, 0, 0, geometry, std::move(style));
-    if (id <= 0 || !commitWrite()) {
+    int snippet_id = 0;
+    bool ok = true;
+    if (has_snippet) {
+        Stmt ins(db_, "INSERT INTO snippets(title, body, created_at, last_used, use_count) "
+                      "VALUES (?, ?, ?, ?, ?);");
+        const std::int64_t created = draft.created_at > 0
+                                         ? draft.created_at
+                                         : static_cast<std::int64_t>(std::time(nullptr));
+        ins.bind(1, draft.title).bind(2, draft.body).bind(3, created)
+            .bind(4, std::max<std::int64_t>(0, draft.last_used))
+            .bind(5, static_cast<sqlite3_int64>(std::max(0, draft.use_count)));
+        if (!ins || !ins.ok || ins.step() != SQLITE_DONE) {
+            ok = sqlError("Не удалось добавить сниппет");
+        } else {
+            const sqlite3_int64 id = sqlite3_last_insert_rowid(db_);
+            if (id <= 0 || id > std::numeric_limits<int>::max()) {
+                last_error_ = "Некорректный id нового сниппета";
+                ok = false;
+            } else {
+                snippet_id = static_cast<int>(id);
+                ok = saveTags(snippet_id, draft.tags);
+            }
+        }
+    }
+    const int brick_id = ok ? insertBrick(draft.bookmark_id, snippet_id, draft.parent_id,
+                                          draft.geometry, draft.style)
+                            : -1;
+    if (brick_id <= 0 || !commitWrite()) {
         rollbackQuietly();
         return -1;
     }
-    return id;
+    return brick_id;
+}
+
+int SnippetStore::addEmptyBrick(int bookmark_id, BrickGeometry geometry, BrickStyle style) {
+    last_error_.clear();
+    if (!ensureOpen()) {
+        return -1;
+    }
+    BrickDraft draft;
+    draft.bookmark_id = bookmark_id;
+    draft.geometry = geometry;
+    draft.style = std::move(style);
+    return addBrick(draft);
 }
 
 bool SnippetStore::setBrickGeometry(int brick_id, BrickGeometry geometry) {

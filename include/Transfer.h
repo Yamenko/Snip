@@ -22,12 +22,12 @@ struct ImportResult {
     std::string error;
 };
 
-// Формат: { "format": "snip-snippets", "version": 1, "bookmarks": [...],
-//           "snippets": [{ title, body, tags, bookmarks, use_count, created_at, last_used }] }
+// Формат v2: { "format": "snip-snippets", "version": 2,
+//              "bookmarks": [{ name, color, bricks: [дерево кирпичей с необязательным snippet }] } }
 ExportResult exportJson(SnippetStore& store, const std::string& path);
 
-// Импорт: закладки создаются при необходимости, дубликаты (title+body) пропускаются,
-// статистика и принадлежность закладкам восстанавливаются.
+// Импорт: закладки и дерево кирпичей создаются при необходимости; дубликаты
+// сниппетов (title+body) и одинаковые пустые кирпичи пропускаются. Изменения атомарны.
 ImportResult importJson(SnippetStore& store, const std::string& path);
 
 } // namespace transfer

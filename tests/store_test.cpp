@@ -1,11 +1,15 @@
 // snip — тесты хранилища и модели кирпичей (без UI).
 
 #include "SnippetStore.h"
+#include "Transfer.h"
 
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -260,6 +264,119 @@ int main() {
         CHECK(store.getSetting("view_mode", "vertical") == "free");
     }
     removeDbFiles(db_path);
+
+    // --- Экспорт/импорт дерева кирпичей --------------------------------------
+    {
+        const fs::path source_db = fs::temp_directory_path() / "snip_transfer_source_test.db";
+        const fs::path target_db = fs::temp_directory_path() / "snip_transfer_target_test.db";
+        const fs::path json_path = fs::temp_directory_path() / "snip_transfer_test.json";
+        removeDbFiles(source_db);
+        removeDbFiles(target_db);
+        fs::remove(json_path);
+        {
+            SnippetStore source;
+            CHECK(source.init(source_db.u8string()));
+            const int blocks = source.addBookmark("Блоки");
+            CHECK(blocks > 0 && source.setBookmarkColor(blocks, 0x123456u));
+            BrickDraft root;
+            root.bookmark_id = blocks;
+            root.geometry = {2, 3, 16, 12};
+            root.style = {0x112233u, 14, "Корневая группа"};
+            root.title = "Root";
+            root.body = "echo root";
+            root.tags = {"tree"};
+            root.use_count = 2;
+            root.created_at = 111;
+            root.last_used = 222;
+            const int root_id = source.addBrick(root);
+            CHECK(root_id > 0);
+            BrickDraft child = root;
+            child.parent_id = root_id;
+            child.geometry = {1, 1, 8, 4};
+            child.style = {0x445566u, 6, "Дочерний"};
+            child.title = "Child";
+            child.body = "echo child";
+            child.tags.clear();
+            const int child_id = source.addBrick(child);
+            CHECK(child_id > 0);
+            CHECK(source.addEmptyBrick(blocks, {25, 3, 8, 4}, {0, 4, "Пустой"}) > 0);
+
+            const transfer::ExportResult exported =
+                transfer::exportJson(source, json_path.u8string());
+            CHECK(exported.ok && exported.count == 2);
+            {
+                std::ifstream file(json_path, std::ios::binary);
+                const std::string json((std::istreambuf_iterator<char>(file)),
+                                       std::istreambuf_iterator<char>());
+                CHECK(json.find("\"version\": 2") != std::string::npos);
+                CHECK(json.find("\"children\":[{") != std::string::npos);
+                CHECK(json.find("Корневая группа") != std::string::npos);
+            }
+
+            SnippetStore target;
+            CHECK(target.init(target_db.u8string()));
+            const transfer::ImportResult imported =
+                transfer::importJson(target, json_path.u8string());
+            CHECK(imported.ok && imported.added == 2 && imported.skipped == 0);
+            CHECK(imported.bookmarks_created == 1);
+            const std::vector<Bookmark> bookmarks = target.getBookmarks();
+            const auto found = std::find_if(bookmarks.begin(), bookmarks.end(),
+                                             [](const Bookmark& b) { return b.name == "Блоки"; });
+            CHECK(found != bookmarks.end() && found->color == 0x123456u);
+            if (found != bookmarks.end()) {
+                const std::vector<Brick> tree = target.getBrickTree(found->id);
+                CHECK(tree.size() == 2);
+                const Brick* root_brick = findRoot(tree, tree.empty() ? 0 : tree[0].id);
+                if (!tree.empty() && tree[0].snippet.has_value() && tree[0].snippet->title == "Root") {
+                    CHECK(tree[0].geometry.x == 2 && tree[0].geometry.width == 16);
+                    CHECK(tree[0].style.color == 0x112233u);
+                    CHECK(tree[0].style.corner_radius == 14);
+                    CHECK(tree[0].style.comment == "Корневая группа");
+                    CHECK(tree[0].children.size() == 1);
+                    if (tree[0].children.size() == 1) {
+                        const Brick& nested = tree[0].children[0];
+                        CHECK(nested.snippet.has_value() && nested.snippet->body == "echo child");
+                        CHECK(nested.parent_id == tree[0].id);
+                        CHECK(nested.geometry.x == 1 && nested.geometry.y == 1);
+                        CHECK(nested.style.comment == "Дочерний");
+                    }
+                    CHECK(root_brick != nullptr);
+                }
+                CHECK(tree.size() == 2 && tree[1].snippet_id == 0 &&
+                      tree[1].style.comment == "Пустой");
+            }
+            const int snippet_count_before = static_cast<int>(target.getAll().size());
+            const transfer::ImportResult duplicate =
+                transfer::importJson(target, json_path.u8string());
+            CHECK(duplicate.ok && duplicate.added == 0 && duplicate.skipped == 2);
+            CHECK(static_cast<int>(target.getAll().size()) == snippet_count_before);
+            if (found != bookmarks.end()) {
+                CHECK(target.getBrickTree(found->id).size() == 2); // пустой не задублирован
+            }
+
+            const fs::path broken_version = fs::temp_directory_path() / "snip_bad_version_test.json";
+            std::ofstream(broken_version, std::ios::binary | std::ios::trunc)
+                << R"({"format":"snip-snippets","version":1,"bookmarks":[]})";
+            CHECK(!transfer::importJson(target, broken_version.u8string()).ok);
+            fs::remove(broken_version);
+
+            const fs::path atomic_json = fs::temp_directory_path() / "snip_atomic_import_test.json";
+            std::ofstream(atomic_json, std::ios::binary | std::ios::trunc)
+                << R"({"format":"snip-snippets","version":2,"bookmarks":[{"name":"Atomic","color":0,"bricks":[{"x":0,"y":0,"width":8,"height":4,"color":0,"corner_radius":8,"comment":"","snippet":{"title":"Valid","body":"echo valid"},"children":[{"x":0,"y":0,"width":1,"height":1,"color":0,"corner_radius":8,"comment":""}]}]}]})";
+            const std::size_t before = target.getAll().size();
+            const transfer::ImportResult failed =
+                transfer::importJson(target, atomic_json.u8string());
+            CHECK(!failed.ok && !failed.error.empty());
+            CHECK(target.getAll().size() == before);
+            const std::vector<Bookmark> after_failed = target.getBookmarks();
+            CHECK(std::none_of(after_failed.begin(), after_failed.end(),
+                               [](const Bookmark& b) { return b.name == "Atomic"; }));
+            fs::remove(atomic_json);
+            fs::remove(json_path);
+        }
+        removeDbFiles(source_db);
+        removeDbFiles(target_db);
+    }
 
     // Старая схема не мигрируется: программа ещё не выпускалась.
     {

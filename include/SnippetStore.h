@@ -34,6 +34,8 @@ public:
     std::vector<Brick> getTrashBricks();
     // Создаёт пустой корневой кирпич, проверяя сетку и отсутствие пересечений.
     int addEmptyBrick(int bookmark_id, BrickGeometry geometry, BrickStyle style = {});
+    // Создаёт кирпич в указанном родителе; при непустых title/body — вместе со сниппетом.
+    int addBrick(const BrickDraft& draft);
     bool setBrickGeometry(int brick_id, BrickGeometry geometry);
     bool setBrickStyle(int brick_id, BrickStyle style);
     // Переносит кирпич с поддеревом к другому родителю (0 — корень холста).

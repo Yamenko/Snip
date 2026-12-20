@@ -40,3 +40,17 @@ struct Brick {
     std::optional<Snippet> snippet;
     std::vector<Brick> children;
 };
+
+// Данные для атомарного создания кирпича; пустые title/body — пустой кирпич.
+struct BrickDraft {
+    int bookmark_id = 0;
+    int parent_id = 0;
+    BrickGeometry geometry;
+    BrickStyle style;
+    std::string title;
+    std::string body;
+    std::vector<std::string> tags;
+    int use_count = 0;
+    std::int64_t created_at = 0;
+    std::int64_t last_used = 0;
+};

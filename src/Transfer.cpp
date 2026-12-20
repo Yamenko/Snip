@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <map>
 #include <new>
@@ -461,77 +462,81 @@ std::vector<std::string> stringArrayField(const JsonValue& obj, const char* key)
 
 } // namespace
 
+namespace {
+
+std::string brickJson(const Brick& brick, int& snippet_count) {
+    std::string out = "{";
+    out += "\"position\":" + std::to_string(brick.position);
+    out += ",\"x\":" + std::to_string(brick.geometry.x);
+    out += ",\"y\":" + std::to_string(brick.geometry.y);
+    out += ",\"width\":" + std::to_string(brick.geometry.width);
+    out += ",\"height\":" + std::to_string(brick.geometry.height);
+    out += ",\"color\":" + std::to_string(brick.style.color);
+    out += ",\"corner_radius\":" + std::to_string(brick.style.corner_radius);
+    out += ",\"comment\":" + quote(brick.style.comment);
+    if (brick.snippet.has_value()) {
+        const Snippet& sn = *brick.snippet;
+        ++snippet_count;
+        out += ",\"snippet\":{\"title\":" + quote(sn.title);
+        out += ",\"body\":" + quote(sn.body);
+        out += ",\"tags\":" + quoteStrings(sn.tags);
+        out += ",\"use_count\":" + std::to_string(sn.use_count);
+        out += ",\"created_at\":" + std::to_string(sn.created_at);
+        out += ",\"last_used\":" + std::to_string(sn.last_used) + "}";
+    }
+    out += ",\"children\":[";
+    for (std::size_t i = 0; i < brick.children.size(); ++i) {
+        if (i > 0) {
+            out += ",";
+        }
+        out += brickJson(brick.children[i], snippet_count);
+    }
+    out += "]}";
+    return out;
+}
+
+std::uint32_t colorField(const JsonValue& obj, const char* key) {
+    return static_cast<std::uint32_t>(std::clamp<std::int64_t>(
+        intField(obj, key, 0), 0, static_cast<std::int64_t>(0xFFFFFFFFu)));
+}
+
+} // namespace
+
 ExportResult exportJson(SnippetStore& store, const std::string& path) try {
     ExportResult result;
-
     const std::vector<Bookmark> bookmarks = store.getBookmarks();
     if (!store.lastError().empty()) {
         result.error = store.lastError();
         return result;
     }
-    const std::vector<Snippet> snippets = store.getAll();
-    if (!store.lastError().empty()) {
-        result.error = store.lastError();
-        return result;
-    }
 
-    // Принадлежность сниппетов закладкам (сниппет может быть в нескольких).
-    std::map<int, std::vector<std::string>> membership;
-    for (const Bookmark& b : bookmarks) {
-        const std::vector<Snippet> items = store.getBookmarkSnippets(b.id, "");
+    int snippet_count = 0;
+    std::string out = "{\n  \"format\": \"snip-snippets\",\n  \"version\": 2,\n  \"bookmarks\": [\n";
+    for (std::size_t i = 0; i < bookmarks.size(); ++i) {
+        const Bookmark& bookmark = bookmarks[i];
+        const std::vector<Brick> bricks = store.getBrickTree(bookmark.id);
         if (!store.lastError().empty()) {
             result.error = store.lastError();
             return result;
         }
-        for (const Snippet& sn : items) {
-            membership[sn.id].push_back(b.name);
+        out += "    {\"name\":" + quote(bookmark.name);
+        out += ",\"color\":" + std::to_string(bookmark.color) + ",\"bricks\":[";
+        for (std::size_t k = 0; k < bricks.size(); ++k) {
+            if (k > 0) {
+                out += ",";
+            }
+            out += brickJson(bricks[k], snippet_count);
         }
+        out += "]}";
+        out += (i + 1 < bookmarks.size()) ? ",\n" : "\n";
     }
-
-    std::string out;
-    out += "{\n";
-    out += "  \"format\": \"snip-snippets\",\n";
-    out += "  \"version\": 1,\n";
-
-    out += "  \"bookmarks\": [";
-    for (std::size_t i = 0; i < bookmarks.size(); ++i) {
-        if (i > 0) {
-            out += ", ";
-        }
-        out += quote(bookmarks[i].name);
-    }
-    out += "],\n";
-
-    out += "  \"snippets\": [\n";
-    for (std::size_t i = 0; i < snippets.size(); ++i) {
-        const Snippet& sn = snippets[i];
-        const auto member_it = membership.find(sn.id);
-        const std::vector<std::string> empty;
-        const std::vector<std::string>& sn_bookmarks =
-            member_it != membership.end() ? member_it->second : empty;
-
-        out += "    {\n";
-        out += "      \"title\": " + quote(sn.title) + ",\n";
-        out += "      \"body\": " + quote(sn.body) + ",\n";
-        out += "      \"tags\": " + quoteStrings(sn.tags) + ",\n";
-        out += "      \"bookmarks\": " + quoteStrings(sn_bookmarks) + ",\n";
-        out += "      \"use_count\": " + std::to_string(sn.use_count) + ",\n";
-        out += "      \"created_at\": " + std::to_string(sn.created_at) + ",\n";
-        out += "      \"last_used\": " + std::to_string(sn.last_used) + "\n";
-        out += "    }";
-        out += (i + 1 < snippets.size()) ? ",\n" : "\n";
-    }
-    out += "  ]\n";
-    out += "}\n";
+    out += "  ]\n}\n";
 
     namespace fs = std::filesystem;
     const fs::path target = fs::u8path(path);
     fs::path temporary = target;
     temporary += ".tmp";
     std::error_code ec;
-
-    // Пишем рядом с целью и заменяем её только после успешного закрытия:
-    // прежний удачный экспорт не должен пропадать из-за частичной записи.
     std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
     if (!file) {
         result.error = "Не удалось открыть файл для записи: " + path;
@@ -554,7 +559,7 @@ ExportResult exportJson(SnippetStore& store, const std::string& path) try {
     }
 
     result.ok = true;
-    result.count = static_cast<int>(snippets.size());
+    result.count = snippet_count;
     return result;
 } catch (const std::bad_alloc&) {
     ExportResult result;
@@ -564,7 +569,6 @@ ExportResult exportJson(SnippetStore& store, const std::string& path) try {
 
 ImportResult importJson(SnippetStore& store, const std::string& path) try {
     ImportResult result;
-
     if (!store.isOpen()) {
         result.error = "Хранилище не инициализировано";
         return result;
@@ -615,161 +619,208 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
         result.error = "Ошибка JSON: " + (parse_error.empty() ? "ожидается объект" : parse_error);
         return result;
     }
-
     const JsonValue* format = root.get("format");
     if (format == nullptr || format->type != JsonValue::String || format->string != "snip-snippets") {
         result.error = "Неподдерживаемый формат JSON: ожидается \"snip-snippets\"";
         return result;
     }
     const JsonValue* version = root.get("version");
-    if (version == nullptr || version->type != JsonValue::Number || version->number != 1) {
-        result.error = "Неподдерживаемая версия формата JSON: ожидается 1";
+    if (version == nullptr || version->type != JsonValue::Number || version->number != 2) {
+        result.error = "Неподдерживаемая версия формата JSON: ожидается 2";
+        return result;
+    }
+    const JsonValue* bookmarks = root.get("bookmarks");
+    if (bookmarks == nullptr || bookmarks->type != JsonValue::Array) {
+        result.error = "В файле нет массива \"bookmarks\"";
         return result;
     }
 
-    const JsonValue* snippets = root.get("snippets");
-    if (snippets == nullptr || snippets->type != JsonValue::Array) {
-        result.error = "В файле нет массива \"snippets\"";
-        return result;
-    }
-
-    // Разбор закончен до начала записи. Все изменения БД ниже выполняются
-    // одной транзакцией: ошибка в любом элементе возвращает БД как было.
     const bool committed = store.runInTransaction([&]() -> bool {
         std::map<std::string, int> bookmark_ids;
-        const std::vector<Bookmark> initial_bookmarks = store.getBookmarks();
+        for (const Bookmark& bookmark : store.getBookmarks()) {
+            bookmark_ids[bookmark.name] = bookmark.id;
+        }
         if (!store.lastError().empty()) {
             result.error = store.lastError();
             return false;
         }
-        for (const Bookmark& b : initial_bookmarks) {
-            bookmark_ids[b.name] = b.id;
-        }
 
-        auto ensureBookmark = [&](const std::string& raw_name, int& id) -> bool {
+        auto ensureBookmark = [&](const std::string& raw_name, std::uint32_t color, int& id) -> bool {
             id = 0;
             const std::string name = strutil::trim(raw_name);
             if (name.empty()) {
                 return true;
             }
-            const auto it = bookmark_ids.find(name);
-            if (it != bookmark_ids.end()) {
-                id = it->second;
-                return true;
+            const auto found = bookmark_ids.find(name);
+            if (found != bookmark_ids.end()) {
+                id = found->second;
+            } else {
+                id = store.addBookmark(name);
+                if (id <= 0) {
+                    result.error = "Не удалось создать закладку «" + name + "»: " + store.lastError();
+                    return false;
+                }
+                bookmark_ids[name] = id;
+                ++result.bookmarks_created;
             }
-            id = store.addBookmark(name);
-            if (id <= 0) {
-                result.error = "Не удалось создать закладку «" + name + "»: " + store.lastError();
+            if (!store.setBookmarkColor(id, color)) {
+                result.error = "Не удалось сохранить цвет закладки «" + name + "»: " + store.lastError();
                 return false;
             }
-            bookmark_ids[name] = id;
-            ++result.bookmarks_created;
             return true;
         };
 
-        // Закладки из шапки файла создаём/находим заранее (в том числе пустые).
-        if (const JsonValue* bms = root.get("bookmarks"); bms != nullptr && bms->type == JsonValue::Array) {
-            for (const JsonValue& item : bms->array) {
-                int unused = 0;
-                if (item.type == JsonValue::String && !ensureBookmark(item.string, unused)) {
-                    return false;
-                }
-            }
-        }
-
-        // Закладка по умолчанию — первая существующая (обычно «Общие»).
-        const std::vector<Bookmark> bookmarks = store.getBookmarks();
-        if (!store.lastError().empty()) {
-            result.error = store.lastError();
-            return false;
-        }
-        int default_bookmark = bookmarks.empty() ? 0 : bookmarks.front().id;
-        if (default_bookmark == 0 && !ensureBookmark("Общие", default_bookmark)) {
-            return false;
-        }
-        if (default_bookmark <= 0) {
-            result.error = "Не удалось определить закладку по умолчанию";
-            return false;
-        }
-
-        // Пара title+body как ключ, без склейки через NUL: NUL допустим в строке.
         std::map<std::pair<std::string, std::string>, int> existing;
-        const std::vector<Snippet> stored = store.getAll();
+        for (const Snippet& snippet : store.getAll()) {
+            existing.emplace(std::make_pair(snippet.title, snippet.body), snippet.id);
+        }
         if (!store.lastError().empty()) {
             result.error = store.lastError();
             return false;
         }
-        for (const Snippet& sn : stored) {
-            existing.emplace(std::make_pair(sn.title, sn.body), sn.id);
-        }
 
-        for (const JsonValue& item : snippets->array) {
-            if (item.type != JsonValue::Object) {
-                ++result.skipped;
+        auto countSnippets = [](auto&& self, const JsonValue& value) -> int {
+            if (value.type != JsonValue::Object) {
+                return 0;
+            }
+            int count = 0;
+            if (const JsonValue* snippet = value.get("snippet");
+                snippet != nullptr && snippet->type == JsonValue::Object &&
+                !strutil::trim(stringField(*snippet, "title")).empty() &&
+                !stringField(*snippet, "body").empty()) {
+                ++count;
+            }
+            if (const JsonValue* children = value.get("children");
+                children != nullptr && children->type == JsonValue::Array) {
+                for (const JsonValue& child : children->array) {
+                    count += self(self, child);
+                }
+            }
+            return count;
+        };
+
+        for (const JsonValue& bookmark_value : bookmarks->array) {
+            if (bookmark_value.type != JsonValue::Object) {
+                result.error = "Элемент \"bookmarks\" должен быть объектом";
+                return false;
+            }
+            int bookmark_id = 0;
+            if (!ensureBookmark(stringField(bookmark_value, "name"), colorField(bookmark_value, "color"),
+                                bookmark_id)) {
+                return false;
+            }
+            if (bookmark_id <= 0) {
                 continue;
             }
-            const std::string title = stringField(item, "title");
-            const std::string body = stringField(item, "body");
-            if (strutil::trim(title).empty() || body.empty()) {
-                ++result.skipped;
-                continue;
+            const JsonValue* nodes = bookmark_value.get("bricks");
+            if (nodes == nullptr || nodes->type != JsonValue::Array) {
+                result.error = "У закладки «" + stringField(bookmark_value, "name") +
+                               "» нет массива \"bricks\"";
+                return false;
             }
 
-            std::vector<int> bookmark_list;
-            for (const std::string& name : stringArrayField(item, "bookmarks")) {
-                int id = 0;
-                if (!ensureBookmark(name, id)) {
+            std::function<bool(const JsonValue&, int)> importBrick =
+                [&](const JsonValue& value, int parent_id) -> bool {
+                if (value.type != JsonValue::Object) {
+                    result.error = "Кирпич должен быть объектом";
                     return false;
                 }
-                if (id > 0 && std::find(bookmark_list.begin(), bookmark_list.end(), id) == bookmark_list.end()) {
-                    bookmark_list.push_back(id);
+                const JsonValue* snippet_value = value.get("snippet");
+                const bool has_snippet = snippet_value != nullptr && snippet_value->type == JsonValue::Object;
+                std::string title;
+                std::string body;
+                std::vector<std::string> tags;
+                std::pair<std::string, std::string> key;
+                if (has_snippet) {
+                    title = stringField(*snippet_value, "title");
+                    body = stringField(*snippet_value, "body");
+                    if (strutil::trim(title).empty() || body.empty()) {
+                        ++result.skipped;
+                        return true;
+                    }
+                    key = std::make_pair(title, body);
+                    if (existing.count(key) != 0) {
+                        result.skipped += countSnippets(countSnippets, value);
+                        return true;
+                    }
+                    tags = stringArrayField(*snippet_value, "tags");
                 }
-            }
-            const auto existing_it = existing.find(std::make_pair(title, body));
-            if (existing_it != existing.end()) {
-                // Содержимое дубликата не перезаписываем, но недостающие
-                // закладки восстанавливаем: иначе перенос теряет членство.
-                for (const int bookmark_id : bookmark_list) {
-                    if (!store.linkBookmark(bookmark_id, existing_it->second)) {
-                        result.error = "Не удалось привязать существующий сниппет «" + title +
-                                       "» к закладке: " + store.lastError();
+
+                BrickDraft draft;
+                draft.bookmark_id = bookmark_id;
+                draft.parent_id = parent_id;
+                draft.geometry = {
+                    static_cast<int>(std::clamp<std::int64_t>(intField(value, "x"), -1000000, 1000000)),
+                    static_cast<int>(std::clamp<std::int64_t>(intField(value, "y"), -1000000, 1000000)),
+                    static_cast<int>(std::clamp<std::int64_t>(intField(value, "width"), -1000000, 1000000)),
+                    static_cast<int>(std::clamp<std::int64_t>(intField(value, "height"), -1000000, 1000000))};
+                draft.style.color = colorField(value, "color");
+                draft.style.corner_radius = static_cast<int>(std::clamp<std::int64_t>(
+                    intField(value, "corner_radius", 8), -1000000, 1000000));
+                draft.style.comment = stringField(value, "comment");
+                if (has_snippet) {
+                    draft.title = title;
+                    draft.body = body;
+                    draft.tags = std::move(tags);
+                    draft.use_count = static_cast<int>(std::clamp<std::int64_t>(
+                        intField(*snippet_value, "use_count"), 0, std::numeric_limits<int>::max()));
+                    draft.created_at = intField(*snippet_value, "created_at");
+                    draft.last_used = intField(*snippet_value, "last_used");
+                }
+                int brick_id = 0;
+                if (!has_snippet) {
+                    const std::vector<Brick> tree = store.getBrickTree(bookmark_id);
+                    if (!store.lastError().empty()) {
+                        result.error = store.lastError();
+                        return false;
+                    }
+                    auto sameEmpty = [&](auto&& self, const std::vector<Brick>& nodes) -> int {
+                        for (const Brick& node : nodes) {
+                            if (node.snippet_id == 0 && node.parent_id == parent_id &&
+                                node.geometry.x == draft.geometry.x &&
+                                node.geometry.y == draft.geometry.y &&
+                                node.geometry.width == draft.geometry.width &&
+                                node.geometry.height == draft.geometry.height &&
+                                node.style.color == draft.style.color &&
+                                node.style.corner_radius == draft.style.corner_radius &&
+                                node.style.comment == draft.style.comment) {
+                                return node.id;
+                            }
+                            if (const int found = self(self, node.children); found > 0) {
+                                return found;
+                            }
+                        }
+                        return 0;
+                    };
+                    brick_id = sameEmpty(sameEmpty, tree);
+                }
+                if (brick_id == 0) {
+                    brick_id = store.addBrick(draft);
+                    if (brick_id <= 0) {
+                        result.error = "Не удалось добавить кирпич: " + store.lastError();
                         return false;
                     }
                 }
-                ++result.skipped;
-                continue;
-            }
+                if (has_snippet) {
+                    existing.emplace(key, brick_id);
+                    ++result.added;
+                }
+                if (const JsonValue* children = value.get("children");
+                    children != nullptr && children->type == JsonValue::Array) {
+                    for (const JsonValue& child : children->array) {
+                        if (!importBrick(child, brick_id)) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            };
 
-            if (bookmark_list.empty()) {
-                bookmark_list.push_back(default_bookmark);
-            }
-            const int primary = bookmark_list.front();
-            const std::vector<std::string> tags = stringArrayField(item, "tags");
-            const int new_id = store.add(title, body, tags, primary);
-            if (new_id <= 0) {
-                result.error = "Не удалось добавить сниппет «" + title + "»: " + store.lastError();
-                return false;
-            }
-            for (std::size_t k = 1; k < bookmark_list.size(); ++k) {
-                if (!store.linkBookmark(bookmark_list[k], new_id)) {
-                    result.error = "Не удалось привязать сниппет «" + title +
-                                   "» к закладке: " + store.lastError();
+            for (const JsonValue& node : nodes->array) {
+                if (!importBrick(node, 0)) {
                     return false;
                 }
             }
-
-            const int use_count = static_cast<int>(std::clamp<std::int64_t>(
-                intField(item, "use_count"), 0, std::numeric_limits<int>::max()));
-            const std::int64_t created_at = intField(item, "created_at");
-            const std::int64_t last_used = intField(item, "last_used");
-            if (!store.setSnippetStats(new_id, use_count, created_at, last_used)) {
-                result.error = "Не удалось восстановить статистику сниппета «" + title + "»: " +
-                               store.lastError();
-                return false;
-            }
-
-            existing.emplace(std::make_pair(title, body), new_id);
-            ++result.added;
         }
         return true;
     });
@@ -780,7 +831,6 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
         result.error = error.empty() ? "Не удалось импортировать данные" : error;
         return result;
     }
-
     result.ok = true;
     return result;
 } catch (const std::bad_alloc&) {
