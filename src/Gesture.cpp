@@ -75,3 +75,56 @@ GestureEvent PressGesture::cancel() {
     phase_ = Phase::Idle;
     return event;
 }
+
+void DragGesture::press(int source_id, float x, float y) {
+    active_ = true;
+    dragging_ = false;
+    source_id_ = source_id;
+    start_x_ = x;
+    start_y_ = y;
+}
+
+GestureEvent DragGesture::update(float x, float y) {
+    GestureEvent event;
+    event.source_id = source_id_;
+    event.x = x;
+    event.y = y;
+    if (!active_) {
+        return event;
+    }
+    if (!dragging_) {
+        const float dx = x - start_x_;
+        const float dy = y - start_y_;
+        if (dx * dx + dy * dy > kMoveSlop * kMoveSlop) {
+            dragging_ = true;
+            event.action = GestureAction::DragStart;
+        }
+    } else {
+        event.action = GestureAction::DragMove;
+    }
+    return event;
+}
+
+GestureEvent DragGesture::release(float x, float y) {
+    GestureEvent event;
+    event.source_id = source_id_;
+    event.x = x;
+    event.y = y;
+    if (active_) {
+        event.action = dragging_ ? GestureAction::DragEnd : GestureAction::Click;
+    }
+    active_ = false;
+    dragging_ = false;
+    return event;
+}
+
+GestureEvent DragGesture::cancel() {
+    GestureEvent event;
+    event.source_id = source_id_;
+    if (active_ || dragging_) {
+        event.action = GestureAction::Cancel;
+    }
+    active_ = false;
+    dragging_ = false;
+    return event;
+}

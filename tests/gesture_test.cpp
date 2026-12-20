@@ -164,6 +164,18 @@ int main() {
     aligned = alignBrickGeometry({0, 0, 10, 6}, container, BrickAlignment::VCenter);
     CHECK(aligned.y == 11);
 
+    DragGesture drag;
+    drag.press(50, 10.0f, 10.0f);
+    CHECK(drag.active() && !drag.dragging());
+    CHECK(drag.update(14.0f, 12.0f).action == GestureAction::None);
+    CHECK(drag.release(14.0f, 12.0f).action == GestureAction::Click);
+    drag.press(51, 10.0f, 10.0f);
+    CHECK(drag.update(20.0f, 10.0f).action == GestureAction::DragStart);
+    CHECK(drag.update(25.0f, 10.0f).action == GestureAction::DragMove);
+    CHECK(drag.release(25.0f, 10.0f).action == GestureAction::DragEnd);
+    drag.press(52, 1.0f, 1.0f);
+    CHECK(drag.cancel().action == GestureAction::Cancel);
+
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);
         return 0;

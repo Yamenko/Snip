@@ -43,3 +43,25 @@ private:
     float start_y_ = 0.0f;
     double started_at_ = 0.0;
 };
+
+// Второй режим: клик выделяет, перемещение начинается сразу после порога.
+class DragGesture final {
+public:
+    static constexpr float kMoveSlop = 5.0f;
+
+    void press(int source_id, float x, float y);
+    GestureEvent update(float x, float y);
+    GestureEvent release(float x, float y);
+    GestureEvent cancel();
+
+    int sourceId() const noexcept { return source_id_; }
+    bool dragging() const noexcept { return dragging_; }
+    bool active() const noexcept { return active_; }
+
+private:
+    bool active_ = false;
+    bool dragging_ = false;
+    int source_id_ = 0;
+    float start_x_ = 0.0f;
+    float start_y_ = 0.0f;
+};
