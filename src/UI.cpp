@@ -1495,6 +1495,9 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             const bool free_mode = s.view_mode == "free";
             if (ImGui::RadioButton("Вертикальный список", !free_mode) && free_mode) {
                 s.view_mode = "vertical";
+                s.press.cancel();
+                s.select_drag.cancel();
+                s.selected_bricks.clear();
                 store.setSetting("view_mode", s.view_mode);
                 store.addLog("settings", "Режим отображения: вертикальный");
                 s.dirty = true;
@@ -1502,6 +1505,9 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             ImGui::SameLine();
             if (ImGui::RadioButton("Свободный холст", free_mode) && !free_mode) {
                 s.view_mode = "free";
+                s.press.cancel();
+                s.select_drag.cancel();
+                s.selected_bricks.clear();
                 store.setSetting("view_mode", s.view_mode);
                 store.addLog("settings", "Режим отображения: свободный холст");
                 s.dirty = true;
@@ -1512,12 +1518,18 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             const bool select_first = s.interaction_mode == "select_first";
             if (ImGui::RadioButton("Клик копирует, удержание двигает", !select_first) && select_first) {
                 s.interaction_mode = "copy_on_click";
+                s.press.cancel();
+                s.select_drag.cancel();
+                s.selected_bricks.clear();
                 store.setSetting("interaction_mode", s.interaction_mode);
                 store.addLog("settings", "Режим управления: копирование кликом");
             }
             ImGui::SameLine();
             if (ImGui::RadioButton("Клик выделяет, двойной копирует", select_first) && !select_first) {
                 s.interaction_mode = "select_first";
+                s.press.cancel();
+                s.select_drag.cancel();
+                s.selected_bricks.clear();
                 store.setSetting("interaction_mode", s.interaction_mode);
                 store.addLog("settings", "Режим управления: выделение первым кликом");
             }
