@@ -52,6 +52,9 @@ struct State {
     int drag_brick_id = 0;
     ImVec2 drag_offset{};
     BrickDropPlan drag_plan;
+    bool free_brick_hovered = false;
+    int canvas_menu_cell_x = 0;
+    int canvas_menu_cell_y = 0;
     bool resizing_brick = false;
     int resize_brick_id = 0;
     BrickGeometry resize_start;
@@ -560,6 +563,26 @@ void drawBrickContextMenu(SnippetStore& store, State& s, const Brick& brick, con
     ImGui::EndPopup();
 }
 
+void drawCanvasContextMenu(SnippetStore& store, State& s) {
+    if (!ImGui::BeginPopup("##canvas_context")) {
+        return;
+    }
+    if (ImGui::MenuItem("Создать пустой блок")) {
+        const int created = store.addEmptyBrick(
+            s.active_bookmark,
+            {s.canvas_menu_cell_x, s.canvas_menu_cell_y, kBrickMinWidth, kBrickMinHeight});
+        if (created > 0) {
+            store.addLog("add", "Создан пустой кирпич #" + std::to_string(created));
+            s.selected_bricks.clear();
+            s.selected_bricks.insert(created);
+            s.dirty = true;
+        } else {
+            store.addLog("add", "Не удалось создать пустой кирпич: " + store.lastError(), true);
+        }
+    }
+    ImGui::EndPopup();
+}
+
 bool showBrickTooltip(State& s, const Brick& brick, const Snippet* snippet) {
     if (brick.style.comment.empty()) {
         s.hovered_brick_id = 0;
@@ -591,6 +614,9 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
     ImGui::SetCursorScreenPos(pos);
     ImGui::InvisibleButton("##brick", size);
     const bool hovered = ImGui::IsItemHovered();
+    if (hovered) {
+        s.free_brick_hovered = true;
+    }
     const float handle = std::max(12.0f, cell);
     const ImVec2 handle_min(pos.x + size.x - handle, pos.y + size.y - handle);
     const bool resize_hovered =
@@ -1091,12 +1117,14 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         ImGui::BeginChild("##free_canvas",
                           ImVec2(0.0f, std::max(1.0f, ImGui::GetContentRegionAvail().y - reserve)),
                           false, ImGuiWindowFlags_HorizontalScrollbar);
+        s.free_brick_hovered = false;
+        const float cell = kBrickCell * std::max(1.0f, style.FontScaleDpi);
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
         if (s.list.empty()) {
             ImGui::TextDisabled("%s", !s.search.empty()
                                           ? "Ничего не найдено."
                                           : "В этой закладке пока нет кирпичей.");
         } else {
-            const float cell = kBrickCell * std::max(1.0f, style.FontScaleDpi);
             ImVec2 max_extent(0.0f, 0.0f);
             for (const ui_detail::BrickRow& row : s.list) {
                 if (row.depth == 0) {
@@ -1107,7 +1135,6 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 }
             }
             const ImVec2 view = ImGui::GetContentRegionAvail();
-            const ImVec2 origin = ImGui::GetCursorScreenPos();
             ImGui::Dummy(ImVec2(std::max(view.x, max_extent.x + cell),
                                 std::max(view.y, max_extent.y + cell)));
             for (const ui_detail::BrickRow& row : s.list) {
@@ -1172,6 +1199,26 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 }
             }
         }
+        const bool canvas_hovered = ImGui::IsWindowHovered();
+        const bool background_hovered =
+            canvas_hovered && !s.free_brick_hovered && !ImGui::IsAnyItemHovered();
+        if (background_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            s.press.cancel();
+            s.select_drag.cancel();
+            s.selected_bricks.clear();
+            s.drag_brick_id = 0;
+            s.drag_plan = {};
+            s.resizing_brick = false;
+            s.resize_brick_id = 0;
+        }
+        if (background_hovered && s.search.empty() &&
+            ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+            const ImVec2 mouse = ImGui::GetIO().MousePos;
+            s.canvas_menu_cell_x = dropCell(mouse.x, origin.x, 0.0f, cell);
+            s.canvas_menu_cell_y = dropCell(mouse.y, origin.y, 0.0f, cell);
+            ImGui::OpenPopup("##canvas_context");
+        }
+        drawCanvasContextMenu(store, s);
         ImGui::EndChild();
     } else {
     ImGui::BeginChild("##list", ImVec2(0.0f, std::max(1.0f, ImGui::GetContentRegionAvail().y - reserve)));
