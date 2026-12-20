@@ -713,9 +713,6 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
                           ImGui::GetColorU32(appearance::mix(text_color, custom_bg, 0.25f)),
                           snippet->body.c_str(), nullptr, std::max(1.0f, size.x - 2 * pad));
         }
-    } else {
-        draw->AddText(ImVec2(pos.x + pad, pos.y + pad), ImGui::GetColorU32(text_color),
-                      s.language.text("Empty brick"));
     }
     draw->PopClipRect();
     const bool resizing_this = s.resizing_brick && s.resize_brick_id == brick.id;
@@ -1277,8 +1274,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         ImGui::PushID(brick.id);
 
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + row.depth * 22.0f);
-        const std::string title =
-            snippet != nullptr ? snippet->title : s.language.text("Empty brick");
+        const std::string title = snippet != nullptr ? snippet->title : std::string();
         const std::string preview = snippet != nullptr
                                         ? snippet->body.substr(0, snippet->body.find('\n'))
                                         : std::string();
