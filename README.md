@@ -88,7 +88,7 @@ sudo apt install build-essential cmake git libgl1-mesa-dev \
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 3. Тесты хранилища (159 проверок, без UI)
+# 3. Тесты хранилища (162 проверки, без UI)
 ctest --test-dir build --output-on-failure
 # CTest также запускает отдельный тест распознавателя жестов и геометрии.
 
