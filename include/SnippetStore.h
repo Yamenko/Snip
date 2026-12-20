@@ -45,6 +45,9 @@ public:
     // Мягкое удаление/восстановление; окончательно удаляет только purgeTrash().
     bool trashBrick(int brick_id);
     bool restoreBrick(int brick_id);
+    // Восстанавливает кирпич из корзины; для кирпича удалённой закладки
+    // сначала возвращает закладку.
+    bool restoreFromTrash(int brick_id);
     bool restoreBookmark(int bookmark_id);
     bool purgeTrash();
     // Пакетно увеличивает use_count скопированных сниппетов.

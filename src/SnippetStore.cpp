@@ -1649,6 +1649,39 @@ bool SnippetStore::restoreBrick(int brick_id) {
     return ok;
 }
 
+bool SnippetStore::restoreFromTrash(int brick_id) {
+    last_error_.clear();
+    if (!ensureOpen()) {
+        return false;
+    }
+    bool bookmark_deleted = false;
+    bool brick_deleted = false;
+    int bookmark_id = 0;
+    {
+        Stmt st(db_, "SELECT b.deleted_at, b.bookmark_id, bm.deleted_at "
+                     "FROM bricks b JOIN bookmarks bm ON bm.id = b.bookmark_id WHERE b.id = ?;");
+        st.bind(1, static_cast<sqlite3_int64>(brick_id));
+        if (!st || st.step() != SQLITE_ROW) {
+            last_error_ = "Кирпич не найден";
+            return false;
+        }
+        brick_deleted = sqlite3_column_int64(st.s, 0) != 0;
+        bookmark_id = sqlite3_column_int(st.s, 1);
+        bookmark_deleted = sqlite3_column_int64(st.s, 2) != 0;
+    }
+    if (!bookmark_deleted && !brick_deleted) {
+        last_error_ = "Кирпич не находится в корзине";
+        return false;
+    }
+    if (bookmark_deleted && !restoreBookmark(bookmark_id)) {
+        return false;
+    }
+    if (brick_deleted) {
+        return restoreBrick(brick_id);
+    }
+    return true;
+}
+
 bool SnippetStore::purgeTrash() {
     last_error_.clear();
     if (!ensureOpen()) {

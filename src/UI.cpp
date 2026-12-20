@@ -41,6 +41,10 @@ struct State {
     std::vector<Bookmark> bookmarks;
     bool bookmarks_dirty = true;
     int active_bookmark = 0;
+    bool trash_selected = false;
+    int trash_count = 0;
+    bool purge_confirm_open = false;
+    std::string general_error;
 
     std::string new_text;              // inline-строка нового сниппета
     bool focus_new = false;
@@ -278,8 +282,22 @@ void copyBrickToClipboard(SnippetStore& store, const Brick& root) {
     }
 }
 
-void drawBrickContextMenu(SnippetStore& store, State& s, const Brick& brick, const Snippet* snippet) {
+void drawBrickContextMenu(SnippetStore& store, State& s, const Brick& brick, const Snippet* snippet,
+                          bool trashed = false) {
     if (!ImGui::BeginPopupContextItem("##context")) {
+        return;
+    }
+    if (trashed) {
+        if (ImGui::MenuItem("Восстановить")) {
+            if (store.restoreFromTrash(brick.id)) {
+                store.addLog("trash", "Восстановлен кирпич #" + std::to_string(brick.id));
+            } else {
+                store.addLog("trash", "Не удалось восстановить кирпич: " + store.lastError(), true);
+            }
+            s.bookmarks_dirty = true;
+            s.dirty = true;
+        }
+        ImGui::EndPopup();
         return;
     }
     if (ImGui::MenuItem("Свойства…")) {
@@ -301,6 +319,7 @@ void drawBrickContextMenu(SnippetStore& store, State& s, const Brick& brick, con
             store.addLog("delete", "Не удалось удалить кирпич: " + store.lastError(), true);
         }
         s.dirty = true;
+        s.bookmarks_dirty = true;
     }
     ImGui::EndPopup();
 }
@@ -497,10 +516,21 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     // --- Закладки: загрузка и выбор активной ---
     if (s.bookmarks_dirty) {
         s.bookmarks = store.getBookmarks();
+        auto count_bricks = [](auto&& self, const std::vector<Brick>& bricks) -> int {
+            int count = 0;
+            for (const Brick& brick : bricks) {
+                count += 1 + self(self, brick.children);
+            }
+            return count;
+        };
+        s.trash_count = count_bricks(count_bricks, store.getTrashBricks());
+        if (s.trash_count == 0) {
+            s.trash_selected = false;
+        }
         s.bookmarks_dirty = false;
         const bool found = std::any_of(s.bookmarks.begin(), s.bookmarks.end(),
                                        [&](const Bookmark& b) { return b.id == s.active_bookmark; });
-        if (!found) {
+        if (!found && !s.trash_selected) {
             s.active_bookmark = s.bookmarks.empty() ? 0 : s.bookmarks.front().id;
         }
         s.dirty = true;
@@ -518,6 +548,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, appearance::mix(bg, fg, active ? 0.42f : 0.26f));
         if (ImGui::Button(b.name.c_str()) && !active) {
             s.active_bookmark = b.id;
+            s.trash_selected = false;
             s.dirty = true;
         }
         ImGui::PopStyleColor(3);
@@ -534,6 +565,17 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         }
         ImGui::SameLine();
         ImGui::PopID();
+    }
+    if (s.trash_count > 0) {
+        const std::string label = "Удалённые (" + std::to_string(s.trash_count) + ")";
+        ImGui::PushStyleColor(ImGuiCol_Button, s.trash_selected ? ImVec4(0.55f, 0.20f, 0.20f, 1.0f)
+                                                                : ImVec4(0.28f, 0.14f, 0.14f, 1.0f));
+        if (ImGui::Button(label.c_str()) && !s.trash_selected) {
+            s.trash_selected = true;
+            s.dirty = true;
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
     }
     if (ImGui::Button("+")) {
         openBookmarkForm(s, 1, 0, "");
@@ -566,7 +608,9 @@ void Ui::draw(SnippetStore& store, bool& quit) {
 
     // Перечитываем список только когда он изменился (закладка, поиск, CRUD, копирование).
     if (s.dirty) {
-        const std::vector<Brick> tree = store.getBrickTree(s.active_bookmark);
+        const std::vector<Brick> tree = s.trash_selected
+                                            ? store.getTrashBricks()
+                                            : store.getBrickTree(s.active_bookmark);
         if (!store.lastError().empty()) {
             store.addLog("list", "Ошибка чтения списка кирпичей: " + store.lastError(), true);
         } else {
@@ -608,6 +652,14 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         s.dirty = false;
     }
 
+    if (s.trash_selected) {
+        ImGui::TextDisabled("Удалённые кирпичи — ПКМ для восстановления");
+        ImGui::SameLine();
+        if (ImGui::Button("Очистить удалённые…")) {
+            s.purge_confirm_open = true;
+        }
+    }
+
     // --- Список блоков активной закладки (снизу остаётся место под новую строку) ---
     const float reserve = ImGui::GetFrameHeight() + style.ItemSpacing.y;
     const auto active_it = std::find_if(s.bookmarks.begin(), s.bookmarks.end(),
@@ -617,7 +669,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         const std::array<float, 3> rgb = colorToRgb(active_it->color);
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(rgb[0], rgb[1], rgb[2], 1.0f));
     }
-    if (s.view_mode == "free") {
+    if (s.view_mode == "free" && !s.trash_selected) {
         ImGui::BeginChild("##free_canvas",
                           ImVec2(0.0f, std::max(1.0f, ImGui::GetContentRegionAvail().y - reserve)),
                           false, ImGuiWindowFlags_HorizontalScrollbar);
@@ -665,7 +717,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     // Встроенный drag пока доступен только для плоского списка корней.
     const bool only_roots = std::all_of(s.list.begin(), s.list.end(),
                                         [](const ui_detail::BrickRow& row) { return row.depth == 0; });
-    const bool can_drag = s.search.empty() && only_roots;
+    const bool can_drag = s.search.empty() && only_roots && !s.trash_selected;
     int hovered_comment_id = 0;
     for (std::size_t i = 0; i < s.list.size(); ++i) {
         const ui_detail::BrickRow row = s.list[i];
@@ -686,11 +738,13 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         const bool pressed = ImGui::InvisibleButton("##block", ImVec2(width, block_h));
         const bool hovered = ImGui::IsItemHovered();
         if (pressed) {
-            copyBrickToClipboard(store, row.root);
-            s.dirty = true;
+            if (!s.trash_selected) {
+                copyBrickToClipboard(store, row.root);
+                s.dirty = true;
+            }
         }
 
-        drawBrickContextMenu(store, s, brick, snippet);
+        drawBrickContextMenu(store, s, brick, snippet, s.trash_selected);
 
         // Drag-and-drop: источник и цель — блок; линия показывает, куда упадёт.
         float indicator_y = -1.0f;
@@ -816,7 +870,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                                  &s.new_text,
                                  ImGuiInputTextFlags_EnterReturnsTrue)) {
         const std::string command = strutil::trim(s.new_text);
-        if (!command.empty()) {
+        if (!command.empty() && !s.trash_selected && s.active_bookmark > 0) {
             const std::string bookmark_name = activeBookmarkName(s);
             if (store.add(command, command, {}, s.active_bookmark) > 0) {
                 s.new_text.clear();
@@ -892,7 +946,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             if (escapePressed()) {
                 open = false;
             }
-            ImGui::Text("Удалить сниппет «%s» (#%d)?\nЭто действие нельзя отменить.",
+            ImGui::Text("Удалить сниппет «%s» (#%d)?\nКирпич будет перемещён в «Удалённые».",
                         s.delete_title.c_str(), s.delete_id);
             ImGui::Spacing();
             if (ImGui::Button("Удалить")) {
@@ -901,6 +955,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 if (store.remove(id)) {
                     store.addLog("delete", "Удалён сниппет «" + title + "» (#" + std::to_string(id) + ")");
                     s.dirty = true;
+                    s.bookmarks_dirty = true;
                 } else {
                     const std::string error = store.lastError();
                     store.addLog("delete", "Не удалось удалить сниппет «" + title + "» (#" +
@@ -949,6 +1004,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                     ok = new_id > 0 && store.setBookmarkColor(new_id, color);
                     if (ok) {
                         s.active_bookmark = new_id; // сразу переключаемся на новую закладку
+                        s.trash_selected = false;
                         s.dirty = true;
                         store.addLog("bookmark", "Создана закладка «" + name + "» (#" +
                                                      std::to_string(new_id) + ")");
@@ -1024,6 +1080,45 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             s.delete_bookmark_open = false;
             s.delete_bookmark_id = 0;
             s.delete_bookmark_name.clear();
+        }
+    }
+
+    // --- Подтверждение окончательной очистки корзины -------------------------
+    if (s.purge_confirm_open) {
+        ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        bool open = true;
+        if (ImGui::Begin("Очистить удалённые?##purge", &open,
+                         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse |
+                             ImGuiWindowFlags_NoSavedSettings)) {
+            if (escapePressed()) {
+                open = false;
+            }
+            ImGui::TextUnformatted("Удалить все кирпичи из корзины без возможности восстановления?");
+            ImGui::Spacing();
+            if (ImGui::Button("Очистить")) {
+                if (store.purgeTrash()) {
+                    store.addLog("trash", "Корзина очищена");
+                    s.trash_selected = false;
+                    s.bookmarks_dirty = true;
+                    s.dirty = true;
+                    open = false;
+                } else {
+                    store.addLog("trash", "Не удалось очистить корзину: " + store.lastError(), true);
+                    s.general_error = store.lastError();
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Отмена")) {
+                open = false;
+            }
+            if (!s.general_error.empty()) {
+                ImGui::TextColored(red, "%s", s.general_error.c_str());
+            }
+        }
+        ImGui::End();
+        if (!open) {
+            s.purge_confirm_open = false;
+            s.general_error.clear();
         }
     }
 

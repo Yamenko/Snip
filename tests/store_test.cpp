@@ -224,6 +224,19 @@ int main() {
         CHECK(temp > 0 && store.add("Temp", "echo temp", {}, temp) > 0);
         CHECK(store.addEmptyBrick(temp, {0, 10, 8, 4}) > 0);
         CHECK(store.removeBookmark(temp));
+        int temp_brick_id = 0;
+        for (const Brick& root : store.getTrashBricks()) {
+            if (root.bookmark_id == temp && root.snippet.has_value() &&
+                root.snippet->title == "Temp") {
+                temp_brick_id = root.id;
+            }
+        }
+        CHECK(temp_brick_id > 0);
+        CHECK(store.restoreFromTrash(temp_brick_id));
+        std::vector<Bookmark> restored = store.getBookmarks();
+        CHECK(std::any_of(restored.begin(), restored.end(),
+                          [&](const Bookmark& b) { return b.id == temp && b.deleted_at == 0; }));
+        CHECK(store.removeBookmark(temp));
         const int new_temp = store.addBookmark("Временная"); // имя свободно у активной
         CHECK(new_temp > 0);
         CHECK(store.add("Temp new", "echo temp new", {}, new_temp) > 0);
