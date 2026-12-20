@@ -722,7 +722,15 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                         }
                     } else if (event.action == GestureAction::DragEnd &&
                                s.drag_brick_id > 0 && s.drag_plan.valid) {
-                        if (store.moveBrick(s.drag_brick_id, s.drag_plan.parent_id, s.drag_plan.geometry)) {
+                        std::vector<Brick> roots;
+                        for (const ui_detail::BrickRow& row : s.list) {
+                            if (row.depth == 0) {
+                                roots.push_back(row.root);
+                            }
+                        }
+                        const auto fitted = fitDropGeometry(roots, s.drag_brick_id, s.drag_plan);
+                        if (fitted.has_value() &&
+                            store.moveBrick(s.drag_brick_id, s.drag_plan.parent_id, *fitted)) {
                             store.addLog("reorder", "Кирпич #" + std::to_string(s.drag_brick_id) + " перемещён");
                         } else {
                             store.addLog("reorder", "Не удалось переместить кирпич: " + store.lastError(), true);

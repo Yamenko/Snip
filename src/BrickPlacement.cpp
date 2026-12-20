@@ -166,3 +166,50 @@ std::optional<BrickGeometry> nearestFreeGeometry(const std::vector<BrickGeometry
     }
     return best;
 }
+
+std::optional<BrickGeometry> fitDropGeometry(const std::vector<Brick>& roots,
+                                             int dragged_id, const BrickDropPlan& plan) {
+    if (!plan.valid) {
+        return std::nullopt;
+    }
+    const Brick* dragged = findBrick(roots, dragged_id);
+    if (dragged == nullptr) {
+        return std::nullopt;
+    }
+    std::vector<const Brick*> siblings;
+    int bounds_width = 0;
+    int bounds_height = 0;
+    if (plan.parent_id == 0) {
+        for (const Brick& root : roots) {
+            if (root.id != dragged_id) {
+                siblings.push_back(&root);
+            }
+        }
+        bounds_width = plan.geometry.x + plan.geometry.width;
+        bounds_height = plan.geometry.y + plan.geometry.height;
+        for (const Brick* sibling : siblings) {
+            bounds_width = std::max(bounds_width,
+                                    sibling->geometry.x + sibling->geometry.width + plan.geometry.width);
+            bounds_height = std::max(bounds_height,
+                                     sibling->geometry.y + sibling->geometry.height + plan.geometry.height);
+        }
+    } else {
+        const Brick* parent = findBrick(roots, plan.parent_id);
+        if (parent == nullptr) {
+            return std::nullopt;
+        }
+        for (const Brick& child : parent->children) {
+            if (child.id != dragged_id) {
+                siblings.push_back(&child);
+            }
+        }
+        bounds_width = parent->geometry.width - 2 * kBrickPadding;
+        bounds_height = parent->geometry.height - 2 * kBrickPadding;
+    }
+    std::vector<BrickGeometry> occupied;
+    occupied.reserve(siblings.size());
+    for (const Brick* sibling : siblings) {
+        occupied.push_back(sibling->geometry);
+    }
+    return nearestFreeGeometry(occupied, plan.geometry, bounds_width, bounds_height);
+}

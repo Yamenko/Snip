@@ -102,6 +102,33 @@ int main() {
     CHECK(!nearestFreeGeometry(occupied, {0, 0, 8, 4}, 16, 4).has_value());
     CHECK(!nearestFreeGeometry(occupied, {0, 0, 8, 4}, 7, 12).has_value());
 
+    Brick blocker;
+    blocker.id = 30;
+    blocker.geometry = {2, 2, 8, 4};
+    Brick movable;
+    movable.id = 31;
+    movable.geometry = {0, 0, 8, 4};
+    const std::vector<Brick> fit_roots{blocker, movable};
+    const BrickDropPlan overlap{0, {2, 2, 8, 4}, true};
+    auto fitted = fitDropGeometry(fit_roots, 31, overlap);
+    CHECK(fitted.has_value() && (fitted->x != 2 || fitted->y != 2));
+    Brick box;
+    box.id = 40;
+    box.geometry = {0, 0, 12, 12};
+    Brick inside;
+    inside.id = 41;
+    inside.parent_id = 40;
+    inside.geometry = {0, 0, 8, 4};
+    box.children.push_back(inside);
+    Brick wanted;
+    wanted.id = 42;
+    wanted.geometry = {0, 0, 8, 4};
+    const std::vector<Brick> nested_roots{box, wanted};
+    BrickDropPlan inside_plan = planBrickDrop(nested_roots, 42, 11, 1);
+    fitted = fitDropGeometry(nested_roots, 42, inside_plan);
+    CHECK(inside_plan.valid && inside_plan.parent_id == 40);
+    CHECK(fitted.has_value() && fitted->x == 2 && fitted->y == 4);
+
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);
         return 0;
