@@ -51,6 +51,10 @@ struct State {
     int drag_brick_id = 0;
     ImVec2 drag_offset{};
     BrickDropPlan drag_plan;
+    bool resizing_brick = false;
+    int resize_brick_id = 0;
+    BrickGeometry resize_start;
+    ImVec2 resize_start_mouse{};
 
     std::string new_text;              // inline-строка нового сниппета
     bool focus_new = false;
@@ -352,7 +356,7 @@ bool showBrickTooltip(State& s, const Brick& brick, const Snippet* snippet) {
 }
 
 void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Brick& root,
-                   ImVec2 origin, float cell) {
+                   ImVec2 origin, float cell, int bounds_width, int bounds_height) {
     const Snippet* snippet = brick.snippet.has_value() ? &*brick.snippet : nullptr;
     const ImVec2 pos(origin.x + brick.geometry.x * cell, origin.y + brick.geometry.y * cell);
     const ImVec2 size(brick.geometry.width * cell, brick.geometry.height * cell);
@@ -361,7 +365,7 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
     ImGui::SetCursorScreenPos(pos);
     ImGui::InvisibleButton("##brick", size);
     const bool hovered = ImGui::IsItemHovered();
-    if (hovered && s.search.empty() && ImGui::IsMouseClicked(0)) {
+    if (hovered && s.search.empty() && !s.resizing_brick && ImGui::IsMouseClicked(0)) {
         s.press.press(brick.id, ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y,
                       ImGui::GetTime());
         s.drag_brick_id = 0;
@@ -384,6 +388,26 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
     const ImU32 border = ImGui::GetColorU32(appearance::mix(custom_bg, text_color, hovered ? 0.55f : 0.30f));
     draw->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), fill, rounding);
     draw->AddRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), border, rounding);
+    if (s.search.empty()) {
+        const float handle = std::max(12.0f, cell);
+        const ImVec2 handle_min(pos.x + size.x - handle, pos.y + size.y - handle);
+        draw->AddTriangleFilled(handle_min, ImVec2(pos.x + size.x, pos.y + size.y),
+                                ImVec2(handle_min.x, pos.y + size.y), IM_COL32(210, 220, 240, 170));
+        ImGui::SetCursorScreenPos(handle_min);
+        ImGui::InvisibleButton("##resize", ImVec2(handle, handle));
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNWSE);
+            if (ImGui::IsMouseClicked(0)) {
+                s.press.cancel();
+                s.drag_brick_id = 0;
+                s.drag_plan = {};
+                s.resizing_brick = true;
+                s.resize_brick_id = brick.id;
+                s.resize_start = brick.geometry;
+                s.resize_start_mouse = ImGui::GetIO().MousePos;
+            }
+        }
+    }
 
     const float pad = 6.0f * cell / kBrickCell;
     draw->PushClipRect(ImVec2(pos.x + pad, pos.y + pad),
@@ -406,6 +430,26 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         showBrickTooltip(s, brick, snippet);
     }
+    if (s.resizing_brick && s.resize_brick_id == brick.id) {
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        const BrickGeometry target = resizeBottomRight(
+            s.resize_start, mouse.x - s.resize_start_mouse.x, mouse.y - s.resize_start_mouse.y,
+            cell, bounds_width, bounds_height);
+        if (!ImGui::GetIO().MouseDown[0]) {
+            s.resizing_brick = false;
+            s.resize_brick_id = 0;
+            if (store.setBrickGeometry(brick.id, target)) {
+                store.addLog("update", "Изменён размер кирпича #" + std::to_string(brick.id));
+            } else {
+                store.addLog("update", "Не удалось изменить размер кирпича: " + store.lastError(), true);
+            }
+            s.dirty = true;
+        } else {
+            const ImVec2 preview_end(pos.x + target.width * cell, pos.y + target.height * cell);
+            draw->AddRectFilled(pos, preview_end, IM_COL32(90, 170, 255, 60), rounding);
+            draw->AddRect(pos, preview_end, IM_COL32(180, 220, 255, 220), rounding);
+        }
+    }
 
     if (!brick.children.empty()) {
         const ImVec2 inner(pos.x + kBrickPadding * cell, pos.y + kBrickPadding * cell);
@@ -413,7 +457,9 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
                                pos.y + (brick.geometry.height - kBrickPadding) * cell);
         draw->PushClipRect(inner, inner_end, true);
         for (const Brick& child : brick.children) {
-            drawFreeBrick(s, store, child, root, inner, cell);
+            drawFreeBrick(s, store, child, root, inner, cell,
+                          std::max(kBrickMinWidth, brick.geometry.width - 2 * kBrickPadding),
+                          std::max(kBrickMinHeight, brick.geometry.height - 2 * kBrickPadding));
         }
         draw->PopClipRect();
     }
@@ -705,7 +751,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                                 std::max(view.y, max_extent.y + cell)));
             for (const ui_detail::BrickRow& row : s.list) {
                 if (row.depth == 0) {
-                    drawFreeBrick(s, store, row.brick, row.root, origin, cell);
+                    drawFreeBrick(s, store, row.brick, row.root, origin, cell, 1000000, 1000000);
                 }
             }
             if (s.press.active()) {
