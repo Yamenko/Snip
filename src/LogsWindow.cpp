@@ -2,6 +2,7 @@
 
 #include "LogsWindow.h"
 
+#include "Localization.h"
 #include "imgui.h"
 
 #include <algorithm>
@@ -35,7 +36,7 @@ bool escapePressed() {
 
 } // namespace
 
-void LogsWindow::draw(SnippetStore& store, bool& open) {
+void LogsWindow::draw(SnippetStore& store, bool& open, const localization::Catalog& loc) {
     if (!open) {
         was_open_ = false;
         return;
@@ -54,7 +55,7 @@ void LogsWindow::draw(SnippetStore& store, bool& open) {
                              ImGuiCond_Appearing);
 
     bool is_open = true;
-    if (ImGui::Begin("Логи##logs", &is_open,
+    if (ImGui::Begin((std::string(loc.text("Логи")) + "##logs").c_str(), &is_open,
                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
         if (escapePressed()) {
             is_open = false;
@@ -70,20 +71,20 @@ void LogsWindow::draw(SnippetStore& store, bool& open) {
         }
 
         // Фильтр и обновление.
-        if (ImGui::Checkbox("Только ошибки", &errors_only_)) {
+        if (ImGui::Checkbox(loc.text("Только ошибки"), &errors_only_)) {
             page_ = 0;
             dirty_ = true;
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("Записей: %d", total_);
+        ImGui::TextDisabled(loc.text("Записей: %d"), total_);
         ImGui::SameLine();
-        if (ImGui::Button("Обновить")) {
+        if (ImGui::Button(loc.text("Обновить"))) {
             dirty_ = true;
         }
         ImGui::Separator();
 
         if (!error_.empty()) {
-            ImGui::TextColored(red, "Ошибка чтения журнала: %s", error_.c_str());
+            ImGui::TextColored(red, loc.text("Ошибка чтения журнала: %s"), error_.c_str());
         }
 
         // Прокручиваемая область таблицы; внизу всегда видна навигация по страницам.
@@ -91,17 +92,17 @@ void LogsWindow::draw(SnippetStore& store, bool& open) {
         ImGui::BeginChild("##loglist",
                           ImVec2(0.0f, std::max(1.0f, ImGui::GetContentRegionAvail().y - footer_h)));
         if (rows_.empty()) {
-            ImGui::TextDisabled("%s", errors_only_ ? "Ошибок нет." : "Логов пока нет.");
+            ImGui::TextDisabled("%s", loc.text(errors_only_ ? "Ошибок нет." : "Логов пока нет."));
         } else if (ImGui::BeginTable("##logtable", 4,
                                      ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg |
                                          ImGuiTableFlags_Resizable)) {
-            ImGui::TableSetupColumn("Время", ImGuiTableColumnFlags_WidthFixed,
+            ImGui::TableSetupColumn(loc.text("Время"), ImGuiTableColumnFlags_WidthFixed,
                                     ImGui::GetFontSize() * 11.5f);
-            ImGui::TableSetupColumn("Уровень", ImGuiTableColumnFlags_WidthFixed,
+            ImGui::TableSetupColumn(loc.text("Уровень"), ImGuiTableColumnFlags_WidthFixed,
                                     ImGui::GetFontSize() * 4.5f);
-            ImGui::TableSetupColumn("Действие", ImGuiTableColumnFlags_WidthFixed,
+            ImGui::TableSetupColumn(loc.text("Действие"), ImGuiTableColumnFlags_WidthFixed,
                                     ImGui::GetFontSize() * 7.0f);
-            ImGui::TableSetupColumn("Сообщение", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn(loc.text("Сообщение"), ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableHeadersRow();
             for (const LogEntry& entry : rows_) {
                 ImGui::TableNextRow();
@@ -123,21 +124,21 @@ void LogsWindow::draw(SnippetStore& store, bool& open) {
         ImGui::EndChild();
 
         const int pages = std::max(1, (total_ + kPageSize - 1) / kPageSize);
-        if (ImGui::Button("Назад") && page_ > 0) {
+        if (ImGui::Button(loc.text("Назад")) && page_ > 0) {
             --page_;
             dirty_ = true;
         }
         ImGui::SameLine();
-        ImGui::Text("Стр. %d из %d", page_ + 1, pages);
+        ImGui::Text(loc.text("Стр. %d из %d"), page_ + 1, pages);
         ImGui::SameLine();
-        if (ImGui::Button("Вперёд") && page_ + 1 < pages) {
+        if (ImGui::Button(loc.text("Вперёд")) && page_ + 1 < pages) {
             ++page_;
             dirty_ = true;
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("по %d записей", kPageSize);
+        ImGui::TextDisabled(loc.text("по %d записей"), kPageSize);
         ImGui::SameLine();
-        if (ImGui::Button("Закрыть")) {
+        if (ImGui::Button(loc.text("Закрыть"))) {
             is_open = false;
         }
     }

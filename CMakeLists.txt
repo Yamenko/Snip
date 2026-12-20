@@ -64,7 +64,7 @@ endif()
 
 # --- Приложение и тест ---
 add_library(snip_core STATIC src/SnippetStore.cpp src/Transfer.cpp src/FileSystem.cpp
-    src/Gesture.cpp src/BrickPlacement.cpp)
+    src/Gesture.cpp src/BrickPlacement.cpp src/Localization.cpp src/Platform.cpp)
 target_include_directories(snip_core PUBLIC include)
 target_link_libraries(snip_core PUBLIC sqlite3)
 
@@ -72,12 +72,17 @@ add_executable(snip WIN32
     src/main.cpp
     src/Gui.cpp
     src/Window.cpp
-    src/Platform.cpp
     src/Appearance.cpp
     src/UI.cpp
     src/LogsWindow.cpp
 )
 target_link_libraries(snip PRIVATE snip_core imgui glfw OpenGL::GL)
+add_custom_command(TARGET snip POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/langs"
+        "$<TARGET_FILE_DIR:snip>/langs"
+    COMMENT "Копирование языковых файлов"
+)
 
 if(MSVC)
     # GUI-подсистема (без консольного окна), но с обычной точкой входа main().
@@ -94,8 +99,12 @@ if(SNIP_BUILD_TESTS)
     add_executable(snip_gesture_test tests/gesture_test.cpp)
     target_link_libraries(snip_gesture_test PRIVATE snip_core)
     add_test(NAME gesture COMMAND snip_gesture_test)
+    add_executable(snip_localization_test tests/localization_test.cpp)
+    target_link_libraries(snip_localization_test PRIVATE snip_core)
+    add_test(NAME localization COMMAND snip_localization_test "${CMAKE_CURRENT_SOURCE_DIR}/langs")
     list(APPEND SNIP_OWN_TARGETS snip_gesture_test)
     list(APPEND SNIP_OWN_TARGETS snip_store_test)
+    list(APPEND SNIP_OWN_TARGETS snip_localization_test)
 endif()
 
 # Предупреждения только для собственного кода, не для third_party.
