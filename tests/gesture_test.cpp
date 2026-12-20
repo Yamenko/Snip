@@ -60,6 +60,25 @@ int main() {
     g = snapBrickInside(-30.0f, -20.0f, 10.0f, 18, 10, 8, 4);
     CHECK(g.x == 0 && g.y == 0);
 
+    Brick child;
+    child.id = 2;
+    child.parent_id = 1;
+    child.geometry = {1, 1, 8, 4};
+    Brick parent;
+    parent.id = 1;
+    parent.geometry = {2, 0, 16, 10};
+    parent.children.push_back(child);
+    Brick sibling;
+    sibling.id = 3;
+    sibling.geometry = {25, 0, 8, 4};
+    const std::vector<Brick> roots{parent, sibling};
+    CHECK(findDropParent(roots, 3, 10, 3) == 2); // глубже родителя — дочерний
+    CHECK(findDropParent(roots, 3, 2, 0) == 1);  // край родителя вне ребёнка
+    CHECK(findDropParent(roots, 99, 30, 2) == 3); // сосед находится под курсором
+    CHECK(findDropParent(roots, 3, 30, 2) == 0);  // себя целью не считаем
+    CHECK(findDropParent(roots, 3, 60, 60) == 0); // пустой холст
+    CHECK(findDropParent(roots, 1, 10, 3) == 0); // нельзя вложить в своё поддерево
+
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);
         return 0;

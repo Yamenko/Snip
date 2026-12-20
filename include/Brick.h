@@ -61,3 +61,6 @@ BrickGeometry snapBrickAt(float local_x, float local_y, float cell,
 // То же для вложения: координаты ограничиваются внутренней областью родителя.
 BrickGeometry snapBrickInside(float local_x, float local_y, float cell,
                               int inner_width, int inner_height, int width, int height);
+// Самый глубокий кирпич под точкой (в клетках) или 0 для корня холста.
+// Перетаскиваемый кирпич и его потомки целью не считаются.
+int findDropParent(const std::vector<Brick>& roots, int dragged_id, int cell_x, int cell_y);
