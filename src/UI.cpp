@@ -103,6 +103,8 @@ struct State {
     std::string view_mode = "vertical";
     bool interaction_loaded = false;
     std::string interaction_mode = "copy_on_click";
+    bool move_delay_loaded = false;
+    int move_delay_ms = 250;
     localization::Catalog language;
     bool language_loaded = false;
     std::string language_error;
@@ -617,6 +619,20 @@ bool showBrickTooltip(State& s, const Brick& brick, const Snippet* snippet) {
     return true;
 }
 
+bool pointerOverChildBrick(const Brick& brick, const ImVec2& pos, float cell) {
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    for (const Brick& child : brick.children) {
+        const ImVec2 child_pos(pos.x + (kBrickPadding + child.geometry.x) * cell,
+                               pos.y + (kBrickPadding + child.geometry.y) * cell);
+        const ImVec2 child_size(child.geometry.width * cell, child.geometry.height * cell);
+        if (mouse.x >= child_pos.x && mouse.x < child_pos.x + child_size.x &&
+            mouse.y >= child_pos.y && mouse.y < child_pos.y + child_size.y) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Brick& root,
                    ImVec2 origin, float cell, int bounds_width, int bounds_height) {
     const Snippet* snippet = brick.snippet.has_value() ? &*brick.snippet : nullptr;
@@ -624,9 +640,15 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
     const ImVec2 size(brick.geometry.width * cell, brick.geometry.height * cell);
     ImDrawList* draw = ImGui::GetWindowDrawList();
     ImGui::PushID(brick.id);
-    ImGui::SetCursorScreenPos(pos);
-    ImGui::InvisibleButton("##brick", size);
-    const bool hovered = ImGui::IsItemHovered();
+    // Родитель не должен перехватывать мышь над дочерним кирпичом: иначе его
+    // невидимая кнопка становится HoveredId раньше вложенных элементов.
+    const bool over_child = pointerOverChildBrick(brick, pos, cell);
+    bool hovered = false;
+    if (!over_child) {
+        ImGui::SetCursorScreenPos(pos);
+        ImGui::InvisibleButton("##brick", size);
+        hovered = ImGui::IsItemHovered();
+    }
     if (hovered) {
         s.free_brick_hovered = true;
     }
@@ -814,6 +836,14 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             s.interaction_mode = "copy_on_click";
         }
         s.interaction_loaded = true;
+    }
+    if (!s.move_delay_loaded) {
+        int delay_ms = s.move_delay_ms;
+        if (strutil::parseInt(store.getSetting("move_delay_ms", "250"), delay_ms)) {
+            s.move_delay_ms = std::clamp(delay_ms, 100, 1000);
+        }
+        s.press.setLongPressSeconds(static_cast<float>(s.move_delay_ms) / 1000.0f);
+        s.move_delay_loaded = true;
     }
     if (!s.language_loaded) {
         s.language.discover(localization::defaultDirectory());
@@ -1864,6 +1894,17 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 s.resize_brick_id = 0;
                 store.setSetting("interaction_mode", s.interaction_mode);
                 store.addLog("settings", "Режим управления: выделение первым кликом");
+            }
+            ImGui::Spacing();
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
+            if (ImGui::SliderInt(s.language.text("Задержка перемещения"), &s.move_delay_ms,
+                                 100, 1000, s.language.text("%d мс"))) {
+                s.press.setLongPressSeconds(static_cast<float>(s.move_delay_ms) / 1000.0f);
+                store.setSetting("move_delay_ms", std::to_string(s.move_delay_ms));
+            }
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                store.addLog("settings", "Задержка перемещения: " +
+                                             std::to_string(s.move_delay_ms) + " мс");
             }
             ImGui::Spacing();
             ImGui::TextUnformatted(s.language.text("Внешний вид"));

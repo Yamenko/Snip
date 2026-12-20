@@ -2,6 +2,7 @@
 
 #include "Gesture.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -13,6 +14,12 @@ float distanceSquared(float ax, float ay, float bx, float by) {
 }
 
 } // namespace
+
+void PressGesture::setLongPressSeconds(float seconds) {
+    if (std::isfinite(seconds)) {
+        long_press_seconds_ = std::clamp(seconds, 0.05f, 5.0f);
+    }
+}
 
 int reorderIndexAfterRemoval(int source_index, int insert_before_index) {
     if (source_index < 0) {
@@ -46,7 +53,7 @@ GestureEvent PressGesture::update(float x, float y, double time) {
         if (movedPastSlop(x, y)) {
             phase_ = Phase::Cancelled;
             event.action = GestureAction::Cancel;
-        } else if (time - started_at_ >= kLongPressSeconds) {
+        } else if (time - started_at_ >= long_press_seconds_) {
             phase_ = Phase::Dragging;
             event.action = GestureAction::DragStart;
         }
@@ -65,7 +72,7 @@ GestureEvent PressGesture::release(float x, float y, double time) {
         phase_ = Phase::Idle;
         event.action = GestureAction::DragEnd;
     } else if (phase_ == Phase::Pressed) {
-        if (!movedPastSlop(x, y) && time - started_at_ < kLongPressSeconds) {
+        if (!movedPastSlop(x, y) && time - started_at_ < long_press_seconds_) {
             event.action = GestureAction::Click;
         } else {
             event.action = GestureAction::Cancel;

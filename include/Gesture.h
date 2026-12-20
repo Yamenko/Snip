@@ -25,9 +25,10 @@ int reorderIndexAfterRemoval(int source_index, int insert_before_index);
 // Чистая state machine без зависимости от ImGui: время и координаты передаёт UI.
 class PressGesture final {
 public:
-    static constexpr float kLongPressSeconds = 0.45f;
+    static constexpr float kDefaultLongPressSeconds = 0.25f;
     static constexpr float kMoveSlop = 5.0f;
 
+    void setLongPressSeconds(float seconds);
     void press(int source_id, float x, float y, double time);
     GestureEvent update(float x, float y, double time);
     GestureEvent release(float x, float y, double time);
@@ -46,6 +47,7 @@ private:
     float start_x_ = 0.0f;
     float start_y_ = 0.0f;
     double started_at_ = 0.0;
+    float long_press_seconds_ = kDefaultLongPressSeconds;
 };
 
 // Второй режим: клик выделяет, перемещение начинается сразу после порога.

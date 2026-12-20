@@ -3,6 +3,7 @@
   "strings": {
     "\nПропущено (уже есть/некорректные): ": "\nSkipped (already present/invalid): ",
     "\nСоздано закладок: ": "\nBookmarks created: ",
+    "%d мс": "%d ms",
     "В этой закладке пока нет кирпичей.": "This bookmark has no bricks yet.",
     "В этой закладке пока нет сниппетов — введите строку ниже.": "This bookmark has no snippets yet — type below to add one.",
     "Вертикальный список": "Vertical list",
@@ -16,6 +17,7 @@
     "Выход": "Exit",
     "Действие": "Action",
     "Добавлено сниппетов: ": "Snippets added: ",
+    "Задержка перемещения": "Move delay",
     "Закрыть": "Close",
     "Записей: %d": "Entries: %d",
     "Импорт из JSON...": "Import from JSON...",

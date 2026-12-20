@@ -36,9 +36,9 @@ int main() {
     CHECK(gesture.release(20.0f, 0.0f, 2.2).action == GestureAction::None);
 
     gesture.press(9, 0.0f, 0.0f, 3.0);
-    event = gesture.update(1.0f, 1.0f, 3.44);
+    event = gesture.update(1.0f, 1.0f, 3.24);
     CHECK(event.action == GestureAction::None);
-    event = gesture.update(1.0f, 1.0f, 3.45);
+    event = gesture.update(1.0f, 1.0f, 3.25);
     CHECK(event.action == GestureAction::DragStart && gesture.dragging());
     CHECK(gesture.update(30.0f, 15.0f, 3.5).action == GestureAction::DragMove);
     event = gesture.release(30.0f, 15.0f, 3.6);
@@ -52,6 +52,13 @@ int main() {
     CHECK(gesture.cancel().action == GestureAction::Cancel);
     CHECK(!gesture.active());
     CHECK(gesture.cancel().action == GestureAction::None);
+
+    // Настраиваемая задержка: порог можно увеличить без изменения state machine.
+    gesture.setLongPressSeconds(0.4f);
+    gesture.press(12, 0.0f, 0.0f, 6.0);
+    CHECK(gesture.update(0.0f, 0.0f, 6.39).action == GestureAction::None);
+    CHECK(gesture.update(0.0f, 0.0f, 6.41).action == GestureAction::DragStart);
+    CHECK(gesture.cancel().action == GestureAction::Cancel);
 
     BrickGeometry g = snapBrickAt(126.0f, 74.0f, 10.0f, 12, 6);
     CHECK(g.x == 13 && g.y == 7 && g.width == 12 && g.height == 6);
