@@ -1,0 +1,77 @@
+// snip — распознавание короткого клика и длинного нажатия для кирпичей.
+
+#include "Gesture.h"
+
+#include <cmath>
+
+namespace {
+
+float distanceSquared(float ax, float ay, float bx, float by) {
+    const float dx = ax - bx;
+    const float dy = ay - by;
+    return dx * dx + dy * dy;
+}
+
+} // namespace
+
+void PressGesture::press(int source_id, float x, float y, double time) {
+    phase_ = Phase::Pressed;
+    source_id_ = source_id;
+    start_x_ = x;
+    start_y_ = y;
+    started_at_ = time;
+}
+
+bool PressGesture::movedPastSlop(float x, float y) const noexcept {
+    return distanceSquared(start_x_, start_y_, x, y) > kMoveSlop * kMoveSlop;
+}
+
+GestureEvent PressGesture::update(float x, float y, double time) {
+    GestureEvent event;
+    event.source_id = source_id_;
+    event.x = x;
+    event.y = y;
+    if (phase_ == Phase::Pressed) {
+        if (movedPastSlop(x, y)) {
+            phase_ = Phase::Cancelled;
+            event.action = GestureAction::Cancel;
+        } else if (time - started_at_ >= kLongPressSeconds) {
+            phase_ = Phase::Dragging;
+            event.action = GestureAction::DragStart;
+        }
+    } else if (phase_ == Phase::Dragging) {
+        event.action = GestureAction::DragMove;
+    }
+    return event;
+}
+
+GestureEvent PressGesture::release(float x, float y, double time) {
+    GestureEvent event;
+    event.source_id = source_id_;
+    event.x = x;
+    event.y = y;
+    if (phase_ == Phase::Dragging) {
+        phase_ = Phase::Idle;
+        event.action = GestureAction::DragEnd;
+    } else if (phase_ == Phase::Pressed) {
+        if (!movedPastSlop(x, y) && time - started_at_ < kLongPressSeconds) {
+            event.action = GestureAction::Click;
+        } else {
+            event.action = GestureAction::Cancel;
+        }
+        phase_ = Phase::Idle;
+    } else if (phase_ == Phase::Cancelled) {
+        phase_ = Phase::Idle;
+    }
+    return event;
+}
+
+GestureEvent PressGesture::cancel() {
+    GestureEvent event;
+    event.source_id = source_id_;
+    if (phase_ == Phase::Pressed || phase_ == Phase::Dragging) {
+        event.action = GestureAction::Cancel;
+    }
+    phase_ = Phase::Idle;
+    return event;
+}

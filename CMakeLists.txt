@@ -63,7 +63,7 @@ if(UNIX AND NOT APPLE)
 endif()
 
 # --- Приложение и тест ---
-add_library(snip_core STATIC src/SnippetStore.cpp src/Transfer.cpp src/FileSystem.cpp)
+add_library(snip_core STATIC src/SnippetStore.cpp src/Transfer.cpp src/FileSystem.cpp src/Gesture.cpp)
 target_include_directories(snip_core PUBLIC include)
 target_link_libraries(snip_core PUBLIC sqlite3)
 
@@ -90,6 +90,10 @@ if(SNIP_BUILD_TESTS)
     add_executable(snip_store_test tests/store_test.cpp)
     target_link_libraries(snip_store_test PRIVATE snip_core)
     add_test(NAME store COMMAND snip_store_test)
+    add_executable(snip_gesture_test tests/gesture_test.cpp)
+    target_link_libraries(snip_gesture_test PRIVATE snip_core)
+    add_test(NAME gesture COMMAND snip_gesture_test)
+    list(APPEND SNIP_OWN_TARGETS snip_gesture_test)
     list(APPEND SNIP_OWN_TARGETS snip_store_test)
 endif()
 
