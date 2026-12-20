@@ -272,6 +272,87 @@ void collectBrickCommands(const Brick& brick, std::string& out, std::vector<int>
     }
 }
 
+std::vector<Brick> rootBricks(const State& s) {
+    std::vector<Brick> roots;
+    for (const ui_detail::BrickRow& row : s.list) {
+        if (row.depth == 0) {
+            roots.push_back(row.root);
+        }
+    }
+    return roots;
+}
+
+int dropCell(float screen_x, float canvas_origin, float grab_offset, float cell) {
+    return static_cast<int>(std::floor((screen_x - grab_offset - canvas_origin) / cell));
+}
+
+// Выращивает родителя и его предков под новые дочерние геометрии. После
+// успешного изменения roots перечитываются из хранилища.
+bool growParentForIncoming(State& s, SnippetStore& store, std::vector<Brick>& roots,
+                           int parent_id, const std::vector<int>& replaced,
+                           const std::vector<BrickGeometry>& incoming) {
+    const auto updates = planParentGrowth(roots, parent_id, replaced, incoming);
+    if (!updates.has_value()) {
+        store.addLog("reorder", "Не удалось вырастить родителя: кирпич не найден", true);
+        return false;
+    }
+    if (updates->empty()) {
+        return true;
+    }
+    if (!store.applyBrickGeometryPlan(*updates)) {
+        store.addLog("reorder", "Не удалось вырастить родителя: " + store.lastError(), true);
+        return false;
+    }
+    roots = store.getBrickTree(s.active_bookmark);
+    if (roots.empty() && !store.lastError().empty()) {
+        store.addLog("reorder", "Не удалось перечитать дерево: " + store.lastError(), true);
+        return false;
+    }
+    return true;
+}
+
+bool commitSingleDrop(State& s, SnippetStore& store, std::vector<Brick> roots, int brick_id,
+                      int cell_x, int cell_y) {
+    BrickDropPlan plan = planBrickDrop(roots, brick_id, cell_x, cell_y);
+    if (!plan.valid) {
+        if (plan.parent_id <= 0 ||
+            !growParentForIncoming(s, store, roots, plan.parent_id, {}, {plan.geometry})) {
+            if (store.lastError().empty()) {
+                store.addLog("reorder", "Не удалось определить место для кирпича", true);
+            }
+            return false;
+        }
+        plan = planBrickDrop(roots, brick_id, cell_x, cell_y);
+    }
+    if (!plan.valid) {
+        store.addLog("reorder", "Не удалось определить место для кирпича", true);
+        return false;
+    }
+    bool moved = false;
+    if (const auto layout = planDropWithPush(roots, brick_id, plan); layout.has_value()) {
+        moved = store.runInTransaction([&]() -> bool {
+            if (!layout->sibling_updates.empty() &&
+                !store.setBrickGeometryBatch(layout->sibling_updates)) {
+                return false;
+            }
+            return store.moveBrick(brick_id, layout->parent_id, layout->moving);
+        });
+    }
+    if (!moved) {
+        const auto fitted = fitDropGeometry(roots, brick_id, plan);
+        moved = fitted.has_value() && store.moveBrick(brick_id, plan.parent_id, *fitted);
+    }
+    if (moved) {
+        store.addLog("reorder", "Кирпич #" + std::to_string(brick_id) + " перемещён");
+    } else {
+        const std::string error = store.lastError();
+        store.addLog("reorder", "Не удалось переместить кирпич: " +
+                                    (error.empty() ? "нет свободного места" : error), true);
+    }
+    s.dirty = true;
+    return moved;
+}
+
 // Короткий клик всегда копирует корневой кирпич и всё его поддерево.
 void copyBrickToClipboard(SnippetStore& store, const Brick& root) {
     std::string command;
@@ -900,36 +981,12 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                                 break;
                             }
                         }
-                    } else if (event.action == GestureAction::DragEnd &&
-                               s.drag_brick_id > 0 && s.drag_plan.valid) {
-                        std::vector<Brick> roots;
-                        for (const ui_detail::BrickRow& row : s.list) {
-                            if (row.depth == 0) {
-                                roots.push_back(row.root);
-                            }
-                        }
-                        bool moved = false;
-                        if (const auto layout = planDropWithPush(roots, s.drag_brick_id, s.drag_plan);
-                            layout.has_value()) {
-                            moved = store.runInTransaction([&]() -> bool {
-                                if (!layout->sibling_updates.empty() &&
-                                    !store.setBrickGeometryBatch(layout->sibling_updates)) {
-                                    return false;
-                                }
-                                return store.moveBrick(s.drag_brick_id, layout->parent_id, layout->moving);
-                            });
-                        }
-                        if (!moved) {
-                            const auto fitted = fitDropGeometry(roots, s.drag_brick_id, s.drag_plan);
-                            moved = fitted.has_value() &&
-                                    store.moveBrick(s.drag_brick_id, s.drag_plan.parent_id, *fitted);
-                        }
-                        if (moved) {
-                            store.addLog("reorder", "Кирпич #" + std::to_string(s.drag_brick_id) + " перемещён");
-                        } else {
-                            store.addLog("reorder", "Не удалось переместить кирпич: " + store.lastError(), true);
-                        }
-                        s.dirty = true;
+                    } else if (event.action == GestureAction::DragEnd && s.drag_brick_id > 0) {
+                        const int cell_x =
+                            dropCell(event.x, origin.x, s.drag_offset.x, cell);
+                        const int cell_y =
+                            dropCell(event.y, origin.y, s.drag_offset.y, cell);
+                        commitSingleDrop(s, store, rootBricks(s), s.drag_brick_id, cell_x, cell_y);
                     }
                     s.drag_brick_id = 0;
                     s.drag_plan = {};
@@ -970,31 +1027,12 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 const ImVec2 mouse = ImGui::GetIO().MousePos;
                 if (!ImGui::GetIO().MouseDown[0]) {
                     const GestureEvent event = s.select_drag.release(mouse.x, mouse.y);
-                    if (event.action == GestureAction::DragEnd && s.drag_brick_id > 0 &&
-                        s.drag_plan.valid) {
-                        std::vector<Brick> roots;
-                        for (const ui_detail::BrickRow& row : s.list) {
-                            if (row.depth == 0) {
-                                roots.push_back(row.root);
-                            }
-                        }
-                        bool moved = false;
-                        if (const auto layout = planDropWithPush(roots, s.drag_brick_id, s.drag_plan);
-                            layout.has_value()) {
-                            moved = store.runInTransaction([&]() -> bool {
-                                if (!layout->sibling_updates.empty() &&
-                                    !store.setBrickGeometryBatch(layout->sibling_updates)) {
-                                    return false;
-                                }
-                                return store.moveBrick(s.drag_brick_id, layout->parent_id, layout->moving);
-                            });
-                        }
-                        if (moved) {
-                            store.addLog("reorder", "Кирпич #" + std::to_string(s.drag_brick_id) + " перемещён");
-                        } else {
-                            store.addLog("reorder", "Не удалось переместить кирпич: " + store.lastError(), true);
-                        }
-                        s.dirty = true;
+                    if (event.action == GestureAction::DragEnd && s.drag_brick_id > 0) {
+                        const int cell_x =
+                            dropCell(event.x, origin.x, s.drag_offset.x, cell);
+                        const int cell_y =
+                            dropCell(event.y, origin.y, s.drag_offset.y, cell);
+                        commitSingleDrop(s, store, rootBricks(s), s.drag_brick_id, cell_x, cell_y);
                     }
                     s.drag_brick_id = 0;
                     s.drag_plan = {};

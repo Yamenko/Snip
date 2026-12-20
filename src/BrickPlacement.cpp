@@ -121,6 +121,9 @@ BrickDropPlan planBrickDrop(const std::vector<Brick>& roots, int dragged_id,
     const int inner_w = parent->geometry.width - 2 * kBrickPadding;
     const int inner_h = parent->geometry.height - 2 * kBrickPadding;
     if (dragged->geometry.width > inner_w || dragged->geometry.height > inner_h) {
+        // Родитель ещё можно вырастить: сохраняем желаемую позицию для плана роста.
+        plan.geometry.x = std::max(0, pointer_cell_x - origin_x);
+        plan.geometry.y = std::max(0, pointer_cell_y - origin_y);
         return plan;
     }
     plan.geometry.x = std::clamp(pointer_cell_x - origin_x, 0, inner_w - plan.geometry.width);
@@ -295,6 +298,79 @@ std::optional<BrickDropLayout> planDropWithPush(const std::vector<Brick>& roots,
         }
     }
     return layout;
+}
+
+namespace {
+
+bool containsId(const std::vector<int>& ids, int id) {
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+// Возвращает требуемую геометрию узла, если цель находится в его поддереве.
+std::optional<BrickGeometry> growForIncoming(
+    const Brick& node, int target_id, const std::vector<int>& replaced_ids,
+    const std::vector<BrickGeometry>& incoming, bool& found,
+    std::vector<BrickGeometryUpdate>& updates) {
+    if (node.id == target_id) {
+        found = true;
+        std::vector<BrickGeometry> children;
+        for (const Brick& child : node.children) {
+            if (!containsId(replaced_ids, child.id)) {
+                children.push_back(child.geometry);
+            }
+        }
+        children.insert(children.end(), incoming.begin(), incoming.end());
+        const BrickGeometry required = requiredParentGeometry(node.geometry, children);
+        if (required.width != node.geometry.width || required.height != node.geometry.height) {
+            updates.push_back({node.id, required});
+        }
+        return required;
+    }
+    for (const Brick& child : node.children) {
+        const std::optional<BrickGeometry> grown_child =
+            growForIncoming(child, target_id, replaced_ids, incoming, found, updates);
+        if (!found) {
+            continue;
+        }
+        if (!grown_child.has_value()) {
+            return std::nullopt;
+        }
+        std::vector<BrickGeometry> children;
+        children.reserve(node.children.size());
+        for (const Brick& sibling : node.children) {
+            children.push_back(sibling.id == child.id ? *grown_child : sibling.geometry);
+        }
+        const BrickGeometry required = requiredParentGeometry(node.geometry, children);
+        if (required.width != node.geometry.width || required.height != node.geometry.height) {
+            updates.push_back({node.id, required});
+        }
+        return required;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+std::optional<std::vector<BrickGeometryUpdate>> planParentGrowth(
+    const std::vector<Brick>& roots, int parent_id,
+    const std::vector<int>& replaced_child_ids,
+    const std::vector<BrickGeometry>& incoming_children) {
+    if (parent_id <= 0) {
+        return std::nullopt;
+    }
+    bool found = false;
+    std::vector<BrickGeometryUpdate> updates;
+    for (const Brick& root : roots) {
+        growForIncoming(root, parent_id, replaced_child_ids, incoming_children, found, updates);
+        if (found) {
+            break;
+        }
+    }
+    if (!found) {
+        return std::nullopt;
+    }
+    std::reverse(updates.begin(), updates.end());
+    return updates;
 }
 
 BrickGeometry resizeBottomRight(const BrickGeometry& start, float dx, float dy, float cell,

@@ -219,6 +219,19 @@ int main() {
         moved_parent = findRoot(forest, parent);
         CHECK(moved_parent != nullptr && moved_parent->geometry.width == 22 &&
               moved_parent->geometry.height == 12);
+        // План роста применяется по порядку и откатывается целиком, если
+        // расширенный родитель всё равно не вмещает дочерний кирпич.
+        CHECK(!store.applyBrickGeometryPlan({{parent, {30, 0, 30, 12}},
+                                             {child1, {21, 1, 8, 4}}}));
+        forest = store.getBrickTree(nested);
+        moved_parent = findRoot(forest, parent);
+        CHECK(moved_parent != nullptr && moved_parent->geometry.width == 22 &&
+              moved_parent->geometry.height == 12);
+        CHECK(store.applyBrickGeometryPlan({{parent, {30, 0, 26, 14}}}));
+        forest = store.getBrickTree(nested);
+        moved_parent = findRoot(forest, parent);
+        CHECK(moved_parent != nullptr && moved_parent->geometry.width == 26 &&
+              moved_parent->geometry.height == 14);
 
         // --- Корзина книги и восстановление ----------------------------------
         CHECK(store.trashBrick(parent));

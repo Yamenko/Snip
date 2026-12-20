@@ -183,6 +183,31 @@ int main() {
     parent_box = requiredParentGeometry(parent_box, {});
     CHECK(parent_box.width == 16 && parent_box.height == 11);
 
+    Brick outer;
+    outer.id = 60;
+    outer.geometry = {0, 0, 20, 12};
+    Brick inner;
+    inner.id = 61;
+    inner.parent_id = 60;
+    inner.geometry = {6, 1, 10, 8};
+    outer.children.push_back(inner);
+    Brick grown_target;
+    grown_target.id = 62;
+    grown_target.geometry = {0, 0, 12, 6};
+    const std::vector<Brick> growth_roots{outer, grown_target};
+    auto growth = planParentGrowth(growth_roots, 61, {}, {{0, 0, 12, 6}});
+    CHECK(growth.has_value() && growth->size() == 2);
+    if (growth.has_value() && growth->size() == 2) {
+        CHECK((*growth)[0].id == 60 && (*growth)[0].geometry.width == 22 &&
+              (*growth)[0].geometry.height == 12);
+        CHECK((*growth)[1].id == 61 && (*growth)[1].geometry.width == 14 &&
+              (*growth)[1].geometry.height == 8);
+    }
+    growth = planParentGrowth(growth_roots, 61, {}, {{0, 0, 8, 4}});
+    CHECK(growth.has_value() && growth->empty());
+    CHECK(!planParentGrowth(growth_roots, 999, {}, {{0, 0, 8, 4}}).has_value());
+    CHECK(!planParentGrowth(growth_roots, 0, {}, {{0, 0, 8, 4}}).has_value());
+
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);
         return 0;

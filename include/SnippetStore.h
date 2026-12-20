@@ -39,6 +39,9 @@ public:
     bool setBrickGeometry(int brick_id, BrickGeometry geometry);
     // Атомарно применяет готовую раскладку соседей (например, после pushOverlaps).
     bool setBrickGeometryBatch(const std::vector<BrickGeometryUpdate>& updates);
+    // Применяет изменения по порядку (сверху вниз) с полной проверкой каждого
+    // размещения. При ошибке откатывает уже применённые изменения.
+    bool applyBrickGeometryPlan(const std::vector<BrickGeometryUpdate>& updates);
     // Увеличивает родителя до минимального размера, вмещающего его детей.
     bool growBrickToFitChildren(int brick_id);
     bool growBrickForChild(int brick_id, BrickGeometry child_geometry);

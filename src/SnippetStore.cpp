@@ -1542,6 +1542,17 @@ bool SnippetStore::setBrickGeometryBatch(const std::vector<BrickGeometryUpdate>&
     return ok;
 }
 
+bool SnippetStore::applyBrickGeometryPlan(const std::vector<BrickGeometryUpdate>& updates) {
+    return runInTransaction([&]() -> bool {
+        for (const BrickGeometryUpdate& update : updates) {
+            if (!setBrickGeometry(update.id, update.geometry)) {
+                return false;
+            }
+        }
+        return true;
+    });
+}
+
 bool SnippetStore::growBrickToFitChildren(int brick_id) {
     last_error_.clear();
     if (!ensureOpen()) {
