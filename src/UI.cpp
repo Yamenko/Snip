@@ -376,6 +376,119 @@ bool commitSingleDrop(State& s, SnippetStore& store, std::vector<Brick> roots, i
     return moved;
 }
 
+std::vector<int> selectedBrickIds(const State& s) {
+    std::vector<int> ids;
+    ids.reserve(s.selected_bricks.size());
+    for (const ui_detail::BrickRow& row : s.list) {
+        if (s.selected_bricks.count(row.brick.id) != 0) {
+            ids.push_back(row.brick.id);
+        }
+    }
+    return ids;
+}
+
+bool groupDragActive(const State& s) {
+    return s.drag_brick_id > 0 && s.selected_bricks.size() >= 2 &&
+           s.selected_bricks.count(s.drag_brick_id) != 0;
+}
+
+bool commitGroupDrop(State& s, SnippetStore& store, std::vector<Brick> roots,
+                     const std::vector<int>& selected, int lead_id,
+                     int cell_x, int cell_y) {
+    BrickGroupDropPlan plan = planBrickGroupDrop(roots, selected, lead_id, cell_x, cell_y);
+    if (!plan.valid) {
+        store.addLog("reorder",
+                     "Группу можно перемещать только внутри общего родителя соседних кирпичей",
+                     true);
+        return false;
+    }
+    if (plan.parent_id > 0) {
+        std::vector<BrickGeometry> incoming;
+        incoming.reserve(plan.moving.size());
+        for (const BrickGeometryUpdate& update : plan.moving) {
+            incoming.push_back(update.geometry);
+        }
+        if (!growParentForIncoming(s, store, roots, plan.parent_id, selected, incoming)) {
+            return false;
+        }
+        plan = planBrickGroupDrop(roots, selected, lead_id, cell_x, cell_y);
+        if (!plan.valid) {
+            store.addLog("reorder", "Не удалось определить место для группы кирпичей", true);
+            return false;
+        }
+    }
+    const auto layout = planGroupDropWithPush(roots, plan);
+    if (!layout.has_value()) {
+        store.addLog("reorder", "Не удалось переместить группу: нет свободного места", true);
+        return false;
+    }
+    std::vector<BrickGeometryUpdate> updates = layout->sibling_updates;
+    updates.insert(updates.end(), layout->moving.begin(), layout->moving.end());
+    if (!store.setBrickGeometryBatch(updates)) {
+        store.addLog("reorder", "Не удалось переместить группу: " + store.lastError(), true);
+        s.dirty = true;
+        return false;
+    }
+    store.addLog("reorder", "Перемещена группа из " +
+                                std::to_string(layout->moving.size()) + " кирпичей");
+    s.dirty = true;
+    return true;
+}
+
+void commitDropForLead(State& s, SnippetStore& store, std::vector<Brick> roots, int lead_id,
+                       int cell_x, int cell_y) {
+    if (groupDragActive(s)) {
+        commitGroupDrop(s, store, std::move(roots), selectedBrickIds(s), lead_id, cell_x, cell_y);
+    } else {
+        commitSingleDrop(s, store, std::move(roots), lead_id, cell_x, cell_y);
+    }
+}
+
+void updateDropPreview(State& s, const std::vector<Brick>& roots, const ImVec2& mouse,
+                       const ImVec2& origin, float cell) {
+    const int cell_x = dropCell(mouse.x, origin.x, s.drag_offset.x, cell);
+    const int cell_y = dropCell(mouse.y, origin.y, s.drag_offset.y, cell);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    if (groupDragActive(s)) {
+        s.drag_plan = {};
+        const BrickGroupDropPlan plan =
+            planBrickGroupDrop(roots, selectedBrickIds(s), s.drag_brick_id, cell_x, cell_y);
+        if (!plan.valid) {
+            return;
+        }
+        int inner_x = 0;
+        int inner_y = 0;
+        if (plan.parent_id > 0 &&
+            !brickInnerOrigin(roots, plan.parent_id, inner_x, inner_y)) {
+            return;
+        }
+        for (const BrickGeometryUpdate& update : plan.moving) {
+            const ImVec2 at(origin.x + (inner_x + update.geometry.x) * cell,
+                            origin.y + (inner_y + update.geometry.y) * cell);
+            const ImVec2 end(at.x + update.geometry.width * cell,
+                             at.y + update.geometry.height * cell);
+            draw->AddRectFilled(at, end, IM_COL32(90, 170, 255, 70), 8.0f);
+            draw->AddRect(at, end, IM_COL32(180, 220, 255, 220), 8.0f);
+        }
+        return;
+    }
+    s.drag_plan = planBrickDrop(roots, s.drag_brick_id, cell_x, cell_y);
+    for (const ui_detail::BrickRow& row : s.list) {
+        if (row.brick.id != s.drag_brick_id) {
+            continue;
+        }
+        const ImVec2 ghost(mouse.x - s.drag_offset.x, mouse.y - s.drag_offset.y);
+        const ImVec2 ghost_end(ghost.x + row.brick.geometry.width * cell,
+                               ghost.y + row.brick.geometry.height * cell);
+        draw->AddRectFilled(ghost, ghost_end,
+                            s.drag_plan.valid ? IM_COL32(90, 170, 255, 90)
+                                              : IM_COL32(255, 80, 80, 90),
+                            8.0f);
+        draw->AddRect(ghost, ghost_end, IM_COL32(180, 220, 255, 220), 8.0f);
+        break;
+    }
+}
+
 // Короткий клик всегда копирует корневой кирпич и всё его поддерево.
 void copyBrickToClipboard(SnippetStore& store, const Brick& root) {
     std::string command;
@@ -487,7 +600,9 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
                 copyBrickToClipboard(store, root);
                 s.dirty = true;
             } else {
-                s.selected_bricks.clear();
+                if (s.selected_bricks.count(brick.id) == 0) {
+                    s.selected_bricks.clear();
+                }
                 s.resizing_brick = false;
                 s.resize_brick_id = 0;
                 s.selected_bricks.insert(brick.id);
@@ -1009,7 +1124,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                             dropCell(event.x, origin.x, s.drag_offset.x, cell);
                         const int cell_y =
                             dropCell(event.y, origin.y, s.drag_offset.y, cell);
-                        commitSingleDrop(s, store, rootBricks(s), s.drag_brick_id, cell_x, cell_y);
+                        commitDropForLead(s, store, rootBricks(s), s.drag_brick_id,
+                                          cell_x, cell_y);
                     }
                     s.drag_brick_id = 0;
                     s.drag_plan = {};
@@ -1019,30 +1135,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                         s.drag_brick_id = event.source_id;
                     }
                     if (s.press.dragging() && s.drag_brick_id > 0) {
-                        std::vector<Brick> roots;
-                        for (const ui_detail::BrickRow& row : s.list) {
-                            if (row.depth == 0) {
-                                roots.push_back(row.root);
-                            }
-                        }
-                        const int cell_x = static_cast<int>(std::floor(
-                            (mouse.x - s.drag_offset.x - origin.x) / cell));
-                        const int cell_y = static_cast<int>(std::floor(
-                            (mouse.y - s.drag_offset.y - origin.y) / cell));
-                        s.drag_plan = planBrickDrop(roots, s.drag_brick_id, cell_x, cell_y);
-                        for (const ui_detail::BrickRow& row : s.list) {
-                            if (row.brick.id == s.drag_brick_id) {
-                                const ImVec2 ghost(mouse.x - s.drag_offset.x, mouse.y - s.drag_offset.y);
-                                const ImVec2 ghost_end(ghost.x + row.brick.geometry.width * cell,
-                                                       ghost.y + row.brick.geometry.height * cell);
-                                ImDrawList* draw = ImGui::GetWindowDrawList();
-                                draw->AddRectFilled(ghost, ghost_end,
-                                    s.drag_plan.valid ? IM_COL32(90, 170, 255, 90) : IM_COL32(255, 80, 80, 90),
-                                    8.0f);
-                                draw->AddRect(ghost, ghost_end, IM_COL32(180, 220, 255, 220), 8.0f);
-                                break;
-                            }
-                        }
+                        updateDropPreview(s, rootBricks(s), mouse, origin, cell);
                     }
                 }
             }
@@ -1055,7 +1148,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                             dropCell(event.x, origin.x, s.drag_offset.x, cell);
                         const int cell_y =
                             dropCell(event.y, origin.y, s.drag_offset.y, cell);
-                        commitSingleDrop(s, store, rootBricks(s), s.drag_brick_id, cell_x, cell_y);
+                        commitDropForLead(s, store, rootBricks(s), s.drag_brick_id,
+                                          cell_x, cell_y);
                     }
                     s.drag_brick_id = 0;
                     s.drag_plan = {};
@@ -1065,17 +1159,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                         s.drag_brick_id = event.source_id;
                     }
                     if (s.select_drag.dragging() && s.drag_brick_id > 0) {
-                        std::vector<Brick> roots;
-                        for (const ui_detail::BrickRow& row : s.list) {
-                            if (row.depth == 0) {
-                                roots.push_back(row.root);
-                            }
-                        }
-                        const int cell_x = static_cast<int>(std::floor(
-                            (mouse.x - s.drag_offset.x - origin.x) / cell));
-                        const int cell_y = static_cast<int>(std::floor(
-                            (mouse.y - s.drag_offset.y - origin.y) / cell));
-                        s.drag_plan = planBrickDrop(roots, s.drag_brick_id, cell_x, cell_y);
+                        updateDropPreview(s, rootBricks(s), mouse, origin, cell);
                     }
                 }
             }

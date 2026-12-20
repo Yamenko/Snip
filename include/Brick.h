@@ -69,6 +69,9 @@ BrickGeometry snapBrickInside(float local_x, float local_y, float cell,
 // Самый глубокий кирпич под точкой (в клетках) или 0 для корня холста.
 // Перетаскиваемый кирпич и его потомки целью не считаются.
 int findDropParent(const std::vector<Brick>& roots, int dragged_id, int cell_x, int cell_y);
+// Внутренняя область кирпича в абсолютных клетках холста (без отступа потомков).
+bool brickInnerOrigin(const std::vector<Brick>& roots, int brick_id,
+                      int& out_x, int& out_y);
 
 struct BrickDropPlan {
     int parent_id = 0;
@@ -92,6 +95,11 @@ std::optional<BrickGeometry> fitDropGeometry(const std::vector<Brick>& roots,
 // свободные клетки. При нехватке места возвращает false и не меняет siblings.
 bool pushOverlaps(std::vector<BrickGeometry>& siblings, const BrickGeometry& moving,
                   int bounds_width, int bounds_height);
+// То же для группы движущихся кирпичей: они не пересекаются друг с другом,
+// а каждый задетый сосед ищет ближайшее свободное место.
+bool pushOverlaps(std::vector<BrickGeometry>& siblings,
+                  const std::vector<BrickGeometry>& moving,
+                  int bounds_width, int bounds_height);
 
 struct BrickDropLayout {
     int parent_id = 0;
@@ -101,6 +109,23 @@ struct BrickDropLayout {
 // Сдвигает пересекающихся соседей и возвращает изменения для атомарного сохранения.
 std::optional<BrickDropLayout> planDropWithPush(const std::vector<Brick>& roots,
                                                 int dragged_id, const BrickDropPlan& plan);
+// План перемещения группы выделенных соседей. Группа остаётся у общего
+// родителя, сохраняет взаимные смещения и растёт вместе с ним при необходимости.
+struct BrickGroupDropPlan {
+    int parent_id = 0;
+    std::vector<BrickGeometryUpdate> moving;
+    bool valid = false;
+};
+BrickGroupDropPlan planBrickGroupDrop(const std::vector<Brick>& roots,
+                                      const std::vector<int>& selected_ids,
+                                      int lead_id, int pointer_cell_x, int pointer_cell_y);
+struct BrickGroupDropLayout {
+    int parent_id = 0;
+    std::vector<BrickGeometryUpdate> moving;
+    std::vector<BrickGeometryUpdate> sibling_updates;
+};
+std::optional<BrickGroupDropLayout> planGroupDropWithPush(
+    const std::vector<Brick>& roots, const BrickGroupDropPlan& plan);
 // Минимальный рост родителя и его предков для новых геометрий детей.
 // replaced_child_ids исключаются из текущих детей (например, при перемещении
 // внутри того же родителя), incoming_children добавляются к оставшимся.

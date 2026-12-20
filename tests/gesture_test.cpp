@@ -214,6 +214,64 @@ int main() {
     CHECK(!planParentGrowth(growth_roots, 999, {}, {{0, 0, 8, 4}}).has_value());
     CHECK(!planParentGrowth(growth_roots, 0, {}, {{0, 0, 8, 4}}).has_value());
 
+    Brick group_parent;
+    group_parent.id = 70;
+    group_parent.geometry = {0, 0, 30, 20};
+    Brick group_a;
+    group_a.id = 71;
+    group_a.parent_id = 70;
+    group_a.geometry = {1, 1, 8, 4};
+    Brick group_b;
+    group_b.id = 72;
+    group_b.parent_id = 70;
+    group_b.geometry = {12, 5, 8, 4};
+    Brick group_c;
+    group_c.id = 73;
+    group_c.parent_id = 70;
+    group_c.geometry = {2, 10, 8, 4};
+    group_parent.children = {group_a, group_b, group_c};
+    Brick outside;
+    outside.id = 74;
+    outside.geometry = {40, 0, 8, 4};
+    const std::vector<Brick> group_roots{group_parent, outside};
+    BrickGroupDropPlan group_plan =
+        planBrickGroupDrop(group_roots, {71, 72}, 71, 11, 6);
+    CHECK(group_plan.valid && group_plan.parent_id == 70 && group_plan.moving.size() == 2);
+    if (group_plan.valid && group_plan.moving.size() == 2) {
+        CHECK(group_plan.moving[0].id == 71 && group_plan.moving[0].geometry.x == 10 &&
+              group_plan.moving[0].geometry.y == 5);
+        CHECK(group_plan.moving[1].id == 72 && group_plan.moving[1].geometry.x == 21 &&
+              group_plan.moving[1].geometry.y == 9);
+    }
+    CHECK(!planBrickGroupDrop(group_roots, {71}, 71, 11, 6).valid);
+    CHECK(!planBrickGroupDrop(group_roots, {71, 74}, 71, 11, 6).valid);
+    CHECK(!planBrickGroupDrop(group_roots, {71, 73}, 72, 11, 6).valid);
+    CHECK(!planBrickGroupDrop(group_roots, {71, 72}, 71, 40, 30).valid);
+
+    const std::vector<BrickGeometry> group_targets{
+        group_plan.moving[0].geometry, group_plan.moving[1].geometry};
+    const auto group_growth = planParentGrowth(group_roots, 70, {71, 72}, group_targets);
+    CHECK(group_growth.has_value() && group_growth->size() == 1);
+    if (group_growth.has_value() && group_growth->size() == 1) {
+        CHECK((*group_growth)[0].id == 70 && (*group_growth)[0].geometry.width == 31 &&
+              (*group_growth)[0].geometry.height == 20);
+    }
+    CHECK(!planGroupDropWithPush(group_roots, group_plan).has_value()); // ширина 30 ещё мала
+    std::vector<Brick> grown_group_roots = group_roots;
+    grown_group_roots[0].geometry.width = 31;
+    auto group_layout = planGroupDropWithPush(grown_group_roots, group_plan);
+    CHECK(group_layout.has_value() && group_layout->moving.size() == 2 &&
+          group_layout->sibling_updates.empty());
+    const BrickGroupDropPlan pushing_plan =
+        planBrickGroupDrop(grown_group_roots, {71, 72}, 71, 3, 8);
+    group_layout = planGroupDropWithPush(grown_group_roots, pushing_plan);
+    CHECK(group_layout.has_value() && group_layout->sibling_updates.size() == 1);
+    if (group_layout.has_value() && group_layout->sibling_updates.size() == 1) {
+        CHECK(group_layout->sibling_updates[0].id == 73 &&
+              group_layout->sibling_updates[0].geometry.x == 2 &&
+              group_layout->sibling_updates[0].geometry.y == 11);
+    }
+
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);
         return 0;
