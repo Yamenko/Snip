@@ -48,6 +48,7 @@ struct State {
     bool purge_confirm_open = false;
     std::string general_error;
     PressGesture press;
+    DragGesture select_drag;
     int drag_brick_id = 0;
     ImVec2 drag_offset{};
     BrickDropPlan drag_plan;
@@ -96,6 +97,8 @@ struct State {
     bool settings_open = false;
     bool view_loaded = false;
     std::string view_mode = "vertical";
+    bool interaction_loaded = false;
+    std::string interaction_mode = "copy_on_click";
     appearance::Settings look;
 
     bool logs_open = false;
@@ -373,6 +376,22 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
             } else {
                 s.selected_bricks.insert(brick.id);
             }
+        } else if (s.interaction_mode == "select_first") {
+            if (ImGui::IsMouseDoubleClicked(0)) {
+                s.select_drag.cancel();
+                s.press.cancel();
+                copyBrickToClipboard(store, root);
+                s.dirty = true;
+            } else {
+                s.selected_bricks.clear();
+                s.selected_bricks.insert(brick.id);
+                s.select_drag.press(brick.id, ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y);
+                s.press.cancel();
+                s.drag_brick_id = 0;
+                s.drag_offset = ImVec2(ImGui::GetIO().MousePos.x - pos.x,
+                                       ImGui::GetIO().MousePos.y - pos.y);
+                s.drag_plan = {};
+            }
         } else {
             if (s.selected_bricks.count(brick.id) == 0) {
                 s.selected_bricks.clear();
@@ -516,6 +535,13 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             s.view_mode = "vertical";
         }
         s.view_loaded = true;
+    }
+    if (!s.interaction_loaded) {
+        s.interaction_mode = store.getSetting("interaction_mode", "copy_on_click");
+        if (s.interaction_mode != "copy_on_click" && s.interaction_mode != "select_first") {
+            s.interaction_mode = "copy_on_click";
+        }
+        s.interaction_loaded = true;
     }
 
     const ImGuiStyle& style = ImGui::GetStyle();
@@ -929,6 +955,58 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                                 break;
                             }
                         }
+                    }
+                }
+            }
+            if (s.interaction_mode == "select_first" && s.select_drag.active()) {
+                const ImVec2 mouse = ImGui::GetIO().MousePos;
+                if (!ImGui::GetIO().MouseDown[0]) {
+                    const GestureEvent event = s.select_drag.release(mouse.x, mouse.y);
+                    if (event.action == GestureAction::DragEnd && s.drag_brick_id > 0 &&
+                        s.drag_plan.valid) {
+                        std::vector<Brick> roots;
+                        for (const ui_detail::BrickRow& row : s.list) {
+                            if (row.depth == 0) {
+                                roots.push_back(row.root);
+                            }
+                        }
+                        bool moved = false;
+                        if (const auto layout = planDropWithPush(roots, s.drag_brick_id, s.drag_plan);
+                            layout.has_value()) {
+                            moved = store.runInTransaction([&]() -> bool {
+                                if (!layout->sibling_updates.empty() &&
+                                    !store.setBrickGeometryBatch(layout->sibling_updates)) {
+                                    return false;
+                                }
+                                return store.moveBrick(s.drag_brick_id, layout->parent_id, layout->moving);
+                            });
+                        }
+                        if (moved) {
+                            store.addLog("reorder", "Кирпич #" + std::to_string(s.drag_brick_id) + " перемещён");
+                        } else {
+                            store.addLog("reorder", "Не удалось переместить кирпич: " + store.lastError(), true);
+                        }
+                        s.dirty = true;
+                    }
+                    s.drag_brick_id = 0;
+                    s.drag_plan = {};
+                } else {
+                    const GestureEvent event = s.select_drag.update(mouse.x, mouse.y);
+                    if (event.action == GestureAction::DragStart) {
+                        s.drag_brick_id = event.source_id;
+                    }
+                    if (s.select_drag.dragging() && s.drag_brick_id > 0) {
+                        std::vector<Brick> roots;
+                        for (const ui_detail::BrickRow& row : s.list) {
+                            if (row.depth == 0) {
+                                roots.push_back(row.root);
+                            }
+                        }
+                        const int cell_x = static_cast<int>(std::floor(
+                            (mouse.x - s.drag_offset.x - origin.x) / cell));
+                        const int cell_y = static_cast<int>(std::floor(
+                            (mouse.y - s.drag_offset.y - origin.y) / cell));
+                        s.drag_plan = planBrickDrop(roots, s.drag_brick_id, cell_x, cell_y);
                     }
                 }
             }
@@ -1427,6 +1505,21 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 store.setSetting("view_mode", s.view_mode);
                 store.addLog("settings", "Режим отображения: свободный холст");
                 s.dirty = true;
+            }
+            ImGui::Spacing();
+            ImGui::TextUnformatted("Управление");
+            ImGui::Separator();
+            const bool select_first = s.interaction_mode == "select_first";
+            if (ImGui::RadioButton("Клик копирует, удержание двигает", !select_first) && select_first) {
+                s.interaction_mode = "copy_on_click";
+                store.setSetting("interaction_mode", s.interaction_mode);
+                store.addLog("settings", "Режим управления: копирование кликом");
+            }
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Клик выделяет, двойной копирует", select_first) && !select_first) {
+                s.interaction_mode = "select_first";
+                store.setSetting("interaction_mode", s.interaction_mode);
+                store.addLog("settings", "Режим управления: выделение первым кликом");
             }
             ImGui::Spacing();
             ImGui::TextUnformatted("Внешний вид");
