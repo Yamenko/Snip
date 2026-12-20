@@ -129,6 +129,16 @@ int main() {
     CHECK(inside_plan.valid && inside_plan.parent_id == 40);
     CHECK(fitted.has_value() && fitted->x == 2 && fitted->y == 4);
 
+    std::vector<BrickGeometry> siblings{{2, 2, 8, 4}, {11, 2, 8, 4}};
+    CHECK(pushOverlaps(siblings, {2, 2, 8, 4}, 20, 10));
+    CHECK(siblings[0].x != 2 || siblings[0].y != 2);
+    CHECK(!(siblings[0].x < 10 && 2 < siblings[0].x + siblings[0].width &&
+            2 < siblings[0].y + siblings[0].height && siblings[0].y < 6));
+    CHECK(siblings[1].x == 11 && siblings[1].y == 2);
+    std::vector<BrickGeometry> no_space{{0, 0, 8, 4}, {8, 0, 8, 4}};
+    CHECK(!pushOverlaps(no_space, {0, 0, 8, 4}, 16, 4));
+    CHECK(no_space[0].x == 0 && no_space[0].y == 0);
+
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);
         return 0;

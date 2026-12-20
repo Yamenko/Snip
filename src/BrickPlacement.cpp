@@ -213,3 +213,28 @@ std::optional<BrickGeometry> fitDropGeometry(const std::vector<Brick>& roots,
     }
     return nearestFreeGeometry(occupied, plan.geometry, bounds_width, bounds_height);
 }
+
+bool pushOverlaps(std::vector<BrickGeometry>& siblings, const BrickGeometry& moving,
+                  int bounds_width, int bounds_height) {
+    std::vector<BrickGeometry> result = siblings;
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        if (!overlaps(result[i], moving)) {
+            continue;
+        }
+        std::vector<BrickGeometry> occupied;
+        occupied.reserve(result.size());
+        occupied.push_back(moving);
+        for (std::size_t k = 0; k < result.size(); ++k) {
+            if (k != i) {
+                occupied.push_back(result[k]);
+            }
+        }
+        const auto placed = nearestFreeGeometry(occupied, result[i], bounds_width, bounds_height);
+        if (!placed.has_value()) {
+            return false;
+        }
+        result[i] = *placed;
+    }
+    siblings = std::move(result);
+    return true;
+}

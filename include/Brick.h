@@ -83,3 +83,7 @@ std::optional<BrickGeometry> nearestFreeGeometry(const std::vector<BrickGeometry
 // у того же родителя; на корневом холсте при необходимости расширяет область.
 std::optional<BrickGeometry> fitDropGeometry(const std::vector<Brick>& roots,
                                              int dragged_id, const BrickDropPlan& plan);
+// Оставляет moving в desired, сдвигая пересекающихся соседей в ближайшие
+// свободные клетки. При нехватке места возвращает false и не меняет siblings.
+bool pushOverlaps(std::vector<BrickGeometry>& siblings, const BrickGeometry& moving,
+                  int bounds_width, int bounds_height);
