@@ -1494,6 +1494,54 @@ bool SnippetStore::setBrickGeometry(int brick_id, BrickGeometry geometry) {
     return ok;
 }
 
+bool SnippetStore::setBrickGeometryBatch(const std::vector<BrickGeometryUpdate>& updates) {
+    last_error_.clear();
+    if (!ensureOpen()) {
+        return false;
+    }
+    if (updates.empty()) {
+        return true;
+    }
+    for (const BrickGeometryUpdate& update : updates) {
+        if (!validGeometry(update.geometry)) {
+            last_error_ = "Некорректные координаты или размер кирпича";
+            return false;
+        }
+    }
+    if (!beginWrite()) {
+        return false;
+    }
+    bool ok = true;
+    {
+        Stmt up(db_, "UPDATE bricks SET x = ?, y = ?, width = ?, height = ? "
+                     "WHERE id = ? AND deleted_at = 0;");
+        if (!up || !up.ok) {
+            ok = sqlError("Не удалось подготовить раскладку кирпичей");
+        }
+        for (const BrickGeometryUpdate& update : updates) {
+            if (!ok) {
+                break;
+            }
+            up.reset().bind(1, static_cast<sqlite3_int64>(update.geometry.x))
+                .bind(2, static_cast<sqlite3_int64>(update.geometry.y))
+                .bind(3, static_cast<sqlite3_int64>(update.geometry.width))
+                .bind(4, static_cast<sqlite3_int64>(update.geometry.height))
+                .bind(5, static_cast<sqlite3_int64>(update.id));
+            if (!up.ok || up.step() != SQLITE_DONE || sqlite3_changes(db_) == 0) {
+                last_error_ = "Кирпич для раскладки не найден";
+                ok = false;
+            }
+        }
+    }
+    if (ok) {
+        ok = commitWrite();
+    }
+    if (!ok) {
+        rollbackQuietly();
+    }
+    return ok;
+}
+
 bool SnippetStore::setBrickStyle(int brick_id, BrickStyle style) {
     last_error_.clear();
     if (!ensureOpen()) {

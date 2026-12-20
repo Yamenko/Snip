@@ -205,6 +205,12 @@ int main() {
         CHECK(parent_brick != nullptr && parent_brick->children.size() == 2 &&
               parent_brick->children[0].id == child2 && parent_brick->children[1].id == child1);
         CHECK(!store.reorderBookmark(nested, {}));
+        CHECK(store.setBrickGeometryBatch({{child2, {2, 5, 8, 4}}, {child1, {2, 1, 8, 4}}}));
+        forest = store.getBrickTree(nested);
+        const Brick* moved_parent = findRoot(forest, parent);
+        CHECK(moved_parent != nullptr && moved_parent->children.size() == 2 &&
+              moved_parent->children[0].geometry.y == 5 && moved_parent->children[1].geometry.y == 1);
+        CHECK(!store.setBrickGeometryBatch({{child1, {0, 0, 1, 1}}}));
 
         // --- Корзина книги и восстановление ----------------------------------
         CHECK(store.trashBrick(parent));
