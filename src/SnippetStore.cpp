@@ -1581,6 +1581,49 @@ bool SnippetStore::growBrickToFitChildren(int brick_id) {
     return setBrickGeometry(brick_id, required);
 }
 
+bool SnippetStore::growBrickForChild(int brick_id, BrickGeometry child_geometry) {
+    last_error_.clear();
+    if (!ensureOpen()) {
+        return false;
+    }
+    if (!validGeometry(child_geometry)) {
+        last_error_ = "Некорректные координаты или размер дочернего кирпича";
+        return false;
+    }
+    BrickGeometry geometry;
+    {
+        Stmt brick(db_, "SELECT x, y, width, height FROM bricks WHERE id = ? AND deleted_at = 0;");
+        brick.bind(1, static_cast<sqlite3_int64>(brick_id));
+        if (!brick || brick.step() != SQLITE_ROW) {
+            last_error_ = "Кирпич не найден";
+            return false;
+        }
+        geometry = {sqlite3_column_int(brick.s, 0), sqlite3_column_int(brick.s, 1),
+                    sqlite3_column_int(brick.s, 2), sqlite3_column_int(brick.s, 3)};
+    }
+    std::vector<BrickGeometry> children{child_geometry};
+    {
+        Stmt rows(db_, "SELECT x, y, width, height FROM bricks WHERE parent_id = ? AND deleted_at = 0;");
+        rows.bind(1, static_cast<sqlite3_int64>(brick_id));
+        if (!rows || !rows.ok) {
+            return sqlError("Не удалось прочитать дочерние кирпичи");
+        }
+        int rc = SQLITE_ROW;
+        while ((rc = rows.step()) == SQLITE_ROW) {
+            children.push_back({sqlite3_column_int(rows.s, 0), sqlite3_column_int(rows.s, 1),
+                                sqlite3_column_int(rows.s, 2), sqlite3_column_int(rows.s, 3)});
+        }
+        if (rc != SQLITE_DONE) {
+            return sqlError("Не удалось прочитать дочерние кирпичи");
+        }
+    }
+    const BrickGeometry required = requiredParentGeometry(geometry, children);
+    if (required.width == geometry.width && required.height == geometry.height) {
+        return true;
+    }
+    return setBrickGeometry(brick_id, required);
+}
+
 bool SnippetStore::setBrickStyle(int brick_id, BrickStyle style) {
     last_error_.clear();
     if (!ensureOpen()) {

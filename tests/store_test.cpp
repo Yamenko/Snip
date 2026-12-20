@@ -213,6 +213,12 @@ int main() {
         CHECK(!store.setBrickGeometryBatch({{child1, {0, 0, 1, 1}}}));
         CHECK(store.growBrickToFitChildren(parent)); // размер уже достаточен
         CHECK(!store.growBrickToFitChildren(999999));
+        CHECK(!store.growBrickForChild(999999, {0, 0, 8, 4}));
+        CHECK(store.growBrickForChild(parent, {0, 0, 20, 10}));
+        forest = store.getBrickTree(nested);
+        moved_parent = findRoot(forest, parent);
+        CHECK(moved_parent != nullptr && moved_parent->geometry.width == 22 &&
+              moved_parent->geometry.height == 12);
 
         // --- Корзина книги и восстановление ----------------------------------
         CHECK(store.trashBrick(parent));

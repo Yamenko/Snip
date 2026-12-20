@@ -41,6 +41,7 @@ public:
     bool setBrickGeometryBatch(const std::vector<BrickGeometryUpdate>& updates);
     // Увеличивает родителя до минимального размера, вмещающего его детей.
     bool growBrickToFitChildren(int brick_id);
+    bool growBrickForChild(int brick_id, BrickGeometry child_geometry);
     bool setBrickStyle(int brick_id, BrickStyle style);
     // Переносит кирпич с поддеревом к другому родителю (0 — корень холста).
     bool moveBrick(int brick_id, int new_parent_id, BrickGeometry geometry);
