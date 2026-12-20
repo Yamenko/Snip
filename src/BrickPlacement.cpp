@@ -335,3 +335,15 @@ BrickGeometry alignBrickGeometry(const BrickGeometry& brick, const BrickGeometry
     }
     return result;
 }
+
+BrickGeometry requiredParentGeometry(const BrickGeometry& parent,
+                                     const std::vector<BrickGeometry>& children) {
+    BrickGeometry result = parent;
+    result.width = std::max(result.width, kBrickMinWidth);
+    result.height = std::max(result.height, kBrickMinHeight);
+    for (const BrickGeometry& child : children) {
+        result.width = std::max(result.width, child.x + child.width + 2 * kBrickPadding);
+        result.height = std::max(result.height, child.y + child.height + 2 * kBrickPadding);
+    }
+    return result;
+}

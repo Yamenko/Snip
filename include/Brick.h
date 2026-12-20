@@ -109,3 +109,6 @@ enum class BrickAlignment { Left, HCenter, Right, Top, VCenter, Bottom };
 // Выравнивает кирпич по одной оси внутри контейнера (обычно — области родителя).
 BrickGeometry alignBrickGeometry(const BrickGeometry& brick, const BrickGeometry& container,
                                  BrickAlignment alignment);
+// Минимальный размер родителя, вмещающий всех детей с внутренним отступом.
+BrickGeometry requiredParentGeometry(const BrickGeometry& parent,
+                                     const std::vector<BrickGeometry>& children);

@@ -176,6 +176,13 @@ int main() {
     drag.press(52, 1.0f, 1.0f);
     CHECK(drag.cancel().action == GestureAction::Cancel);
 
+    BrickGeometry parent_box{4, 5, 8, 4};
+    parent_box = requiredParentGeometry(parent_box, {{1, 1, 8, 4}, {6, 5, 8, 4}});
+    CHECK(parent_box.width == 16 && parent_box.height == 11);
+    CHECK(parent_box.x == 4 && parent_box.y == 5);
+    parent_box = requiredParentGeometry(parent_box, {});
+    CHECK(parent_box.width == 16 && parent_box.height == 11);
+
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);
         return 0;
