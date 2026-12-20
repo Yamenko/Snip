@@ -55,6 +55,7 @@ struct State {
     int resize_brick_id = 0;
     BrickGeometry resize_start;
     ImVec2 resize_start_mouse{};
+    std::unordered_set<int> selected_bricks;
 
     std::string new_text;              // inline-строка нового сниппета
     bool focus_new = false;
@@ -366,12 +367,23 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
     ImGui::InvisibleButton("##brick", size);
     const bool hovered = ImGui::IsItemHovered();
     if (hovered && s.search.empty() && !s.resizing_brick && ImGui::IsMouseClicked(0)) {
-        s.press.press(brick.id, ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y,
-                      ImGui::GetTime());
-        s.drag_brick_id = 0;
-        s.drag_offset = ImVec2(ImGui::GetIO().MousePos.x - pos.x,
-                               ImGui::GetIO().MousePos.y - pos.y);
-        s.drag_plan = {};
+        if (ImGui::GetIO().KeyCtrl) {
+            if (s.selected_bricks.count(brick.id) != 0) {
+                s.selected_bricks.erase(brick.id);
+            } else {
+                s.selected_bricks.insert(brick.id);
+            }
+        } else {
+            if (s.selected_bricks.count(brick.id) == 0) {
+                s.selected_bricks.clear();
+            }
+            s.press.press(brick.id, ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y,
+                          ImGui::GetTime());
+            s.drag_brick_id = 0;
+            s.drag_offset = ImVec2(ImGui::GetIO().MousePos.x - pos.x,
+                                   ImGui::GetIO().MousePos.y - pos.y);
+            s.drag_plan = {};
+        }
     }
     drawBrickContextMenu(store, s, brick, snippet);
 
@@ -385,7 +397,10 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
                            ? ImGui::GetColorU32(appearance::mix(custom_bg, text_color, hovered ? 0.08f : 0.0f))
                            : ImGui::GetColorU32(appearance::mix(
                                  ImGui::GetStyleColorVec4(ImGuiCol_WindowBg), text_color, hovered ? 0.16f : 0.07f));
-    const ImU32 border = ImGui::GetColorU32(appearance::mix(custom_bg, text_color, hovered ? 0.55f : 0.30f));
+    const bool selected = s.selected_bricks.count(brick.id) != 0;
+    const ImU32 border = selected ? IM_COL32(90, 190, 255, 255)
+                                  : ImGui::GetColorU32(appearance::mix(custom_bg, text_color,
+                                                                       hovered ? 0.55f : 0.30f));
     draw->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), fill, rounding);
     draw->AddRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), border, rounding);
     if (s.search.empty()) {
@@ -606,6 +621,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         if (ImGui::Button(b.name.c_str()) && !active) {
             s.active_bookmark = b.id;
             s.trash_selected = false;
+            s.selected_bricks.clear();
             s.dirty = true;
         }
         ImGui::PopStyleColor(3);
@@ -629,6 +645,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                                                                 : ImVec4(0.28f, 0.14f, 0.14f, 1.0f));
         if (ImGui::Button(label.c_str()) && !s.trash_selected) {
             s.trash_selected = true;
+            s.selected_bricks.clear();
             s.dirty = true;
         }
         ImGui::PopStyleColor();
@@ -725,6 +742,89 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     if (bookmark_colored) {
         const std::array<float, 3> rgb = colorToRgb(active_it->color);
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(rgb[0], rgb[1], rgb[2], 1.0f));
+    }
+    if (s.view_mode == "free" && !s.trash_selected && s.selected_bricks.size() >= 2) {
+        static constexpr std::array<std::pair<const char*, BrickAlignment>, 6> kAlign{{
+            {"Лев", BrickAlignment::Left}, {"Центр", BrickAlignment::HCenter},
+            {"Прав", BrickAlignment::Right}, {"Верх", BrickAlignment::Top},
+            {"Середина", BrickAlignment::VCenter}, {"Низ", BrickAlignment::Bottom}}};
+        ImGui::TextDisabled("Выравнивание:");
+        for (const auto& [label, alignment] : kAlign) {
+            ImGui::SameLine();
+            if (!ImGui::Button(label)) {
+                continue;
+            }
+            int parent_id = -1;
+            bool same_parent = true;
+            BrickGeometry container{0, 0, 0, 0};
+            for (const ui_detail::BrickRow& row : s.list) {
+                if (s.selected_bricks.count(row.brick.id) == 0) {
+                    continue;
+                }
+                if (parent_id < 0) {
+                    parent_id = row.brick.parent_id;
+                } else if (parent_id != row.brick.parent_id) {
+                    same_parent = false;
+                }
+            }
+            if (!same_parent) {
+                store.addLog("layout", "Выровнять можно только соседние кирпичи", true);
+                continue;
+            }
+            if (parent_id == 0) {
+                for (const ui_detail::BrickRow& row : s.list) {
+                    if (row.depth == 0) {
+                        container.width = std::max(container.width,
+                            row.brick.geometry.x + row.brick.geometry.width);
+                        container.height = std::max(container.height,
+                            row.brick.geometry.y + row.brick.geometry.height);
+                    }
+                }
+            } else {
+                for (const ui_detail::BrickRow& row : s.list) {
+                    if (row.brick.id == parent_id) {
+                        container.width = row.brick.geometry.width - 2 * kBrickPadding;
+                        container.height = row.brick.geometry.height - 2 * kBrickPadding;
+                        break;
+                    }
+                }
+            }
+            std::vector<BrickGeometryUpdate> updates;
+            std::vector<BrickGeometry> proposed;
+            for (const ui_detail::BrickRow& row : s.list) {
+                if (row.brick.id != parent_id && row.brick.parent_id == parent_id &&
+                    !s.selected_bricks.count(row.brick.id)) {
+                    proposed.push_back(row.brick.geometry);
+                }
+                if (s.selected_bricks.count(row.brick.id) != 0) {
+                    const BrickGeometry geometry =
+                        alignBrickGeometry(row.brick.geometry, container, alignment);
+                    proposed.push_back(geometry);
+                    if (geometry.x != row.brick.geometry.x || geometry.y != row.brick.geometry.y) {
+                        updates.push_back({row.brick.id, geometry});
+                    }
+                }
+            }
+            bool overlap = false;
+            for (std::size_t a = 0; a < proposed.size(); ++a) {
+                for (std::size_t b = a + 1; b < proposed.size(); ++b) {
+                    if (proposed[a].x < proposed[b].x + proposed[b].width &&
+                        proposed[b].x < proposed[a].x + proposed[a].width &&
+                        proposed[a].y < proposed[b].y + proposed[b].height &&
+                        proposed[b].y < proposed[a].y + proposed[a].height) {
+                        overlap = true;
+                    }
+                }
+            }
+            if (overlap) {
+                store.addLog("layout", "Выравнивание отменено: кирпичи пересекутся", true);
+            } else if (updates.empty() || store.setBrickGeometryBatch(updates)) {
+                store.addLog("layout", "Кирпичи выровнены");
+                s.dirty = true;
+            } else {
+                store.addLog("layout", "Не удалось выровнять кирпичи: " + store.lastError(), true);
+            }
+        }
     }
     if (s.view_mode == "free" && !s.trash_selected) {
         ImGui::BeginChild("##free_canvas",
@@ -1140,6 +1240,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                     if (ok) {
                         s.active_bookmark = new_id; // сразу переключаемся на новую закладку
                         s.trash_selected = false;
+                        s.selected_bricks.clear();
                         s.dirty = true;
                         store.addLog("bookmark", "Создана закладка «" + name + "» (#" +
                                                      std::to_string(new_id) + ")");
