@@ -514,8 +514,13 @@ void copyBrickToClipboard(SnippetStore& store, const Brick& root) {
 }
 
 void drawBrickContextMenu(SnippetStore& store, State& s, const Brick& brick, const Snippet* snippet,
-                          bool trashed = false) {
-    if (!ImGui::BeginPopupContextItem("##context")) {
+                          bool item_hovered, bool trashed = false) {
+    // InvisibleButton в текущем ImGui реагирует только на ЛКМ, поэтому
+    // контекстное меню открываем сами по отпусканию ПКМ над этим элементом.
+    if (item_hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+        ImGui::OpenPopup("##context");
+    }
+    if (!ImGui::BeginPopup("##context")) {
         return;
     }
     if (trashed) {
@@ -586,8 +591,22 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
     ImGui::SetCursorScreenPos(pos);
     ImGui::InvisibleButton("##brick", size);
     const bool hovered = ImGui::IsItemHovered();
+    const float handle = std::max(12.0f, cell);
+    const ImVec2 handle_min(pos.x + size.x - handle, pos.y + size.y - handle);
+    const bool resize_hovered =
+        s.search.empty() && hovered &&
+        ImGui::IsMouseHoveringRect(handle_min, ImVec2(pos.x + size.x, pos.y + size.y));
     if (hovered && s.search.empty() && !s.resizing_brick && ImGui::IsMouseClicked(0)) {
-        if (ImGui::GetIO().KeyCtrl) {
+        if (resize_hovered) {
+            s.press.cancel();
+            s.select_drag.cancel();
+            s.drag_brick_id = 0;
+            s.drag_plan = {};
+            s.resizing_brick = true;
+            s.resize_brick_id = brick.id;
+            s.resize_start = brick.geometry;
+            s.resize_start_mouse = ImGui::GetIO().MousePos;
+        } else if (ImGui::GetIO().KeyCtrl) {
             if (s.selected_bricks.count(brick.id) != 0) {
                 s.selected_bricks.erase(brick.id);
             } else {
@@ -627,7 +646,7 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
             s.drag_plan = {};
         }
     }
-    drawBrickContextMenu(store, s, brick, snippet);
+    drawBrickContextMenu(store, s, brick, snippet, hovered);
 
     const bool colored = brick.style.color != 0;
     const std::array<float, 3> rgb = colorToRgb(brick.style.color);
@@ -646,24 +665,10 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
     draw->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), fill, rounding);
     draw->AddRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), border, rounding);
     if (s.search.empty()) {
-        const float handle = std::max(12.0f, cell);
-        const ImVec2 handle_min(pos.x + size.x - handle, pos.y + size.y - handle);
-        draw->AddTriangleFilled(handle_min, ImVec2(pos.x + size.x, pos.y + size.y),
-                                ImVec2(handle_min.x, pos.y + size.y), IM_COL32(210, 220, 240, 170));
-        ImGui::SetCursorScreenPos(handle_min);
-        ImGui::InvisibleButton("##resize", ImVec2(handle, handle));
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNWSE);
-            if (ImGui::IsMouseClicked(0)) {
-                s.press.cancel();
-                s.drag_brick_id = 0;
-                s.drag_plan = {};
-                s.resizing_brick = true;
-                s.resize_brick_id = brick.id;
-                s.resize_start = brick.geometry;
-                s.resize_start_mouse = ImGui::GetIO().MousePos;
-            }
-        }
+        draw->AddTriangleFilled(
+            handle_min, ImVec2(pos.x + size.x, pos.y + size.y),
+            ImVec2(handle_min.x, pos.y + size.y),
+            resize_hovered ? IM_COL32(240, 248, 255, 255) : IM_COL32(210, 220, 240, 170));
     }
 
     const float pad = 6.0f * cell / kBrickCell;
@@ -683,11 +688,14 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
         draw->AddText(ImVec2(pos.x + pad, pos.y + pad), ImGui::GetColorU32(text_color), "Пустой кирпич");
     }
     draw->PopClipRect();
-    if (hovered) {
+    const bool resizing_this = s.resizing_brick && s.resize_brick_id == brick.id;
+    if (resize_hovered || resizing_this) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNWSE);
+    } else if (hovered && !s.resizing_brick) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         showBrickTooltip(s, brick, snippet);
     }
-    if (s.resizing_brick && s.resize_brick_id == brick.id) {
+    if (resizing_this) {
         const ImVec2 mouse = ImGui::GetIO().MousePos;
         const BrickGeometry target = resizeBottomRight(
             s.resize_start, mouse.x - s.resize_start_mouse.x, mouse.y - s.resize_start_mouse.y,
@@ -1218,7 +1226,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             s.dirty = true;
         }
 
-        drawBrickContextMenu(store, s, brick, snippet, s.trash_selected);
+        drawBrickContextMenu(store, s, brick, snippet, hovered, s.trash_selected);
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 end(pos.x + width, pos.y + block_h);
@@ -1366,11 +1374,24 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         s.focus_new = true; // можно сразу вводить следующую строку
     }
 
-    // Esc в главном окне закрывает строку поиска (если она открыта).
-    if (s.search_open && escapePressed()) {
-        s.search_open = false;
-        s.search.clear();
-        s.dirty = true;
+    // Esc в главном окне: сначала закрывает строку поиска, затем отменяет
+    // активное взаимодействие и сбрасывает выделение. Открытое всплывающее
+    // меню обрабатывает Esc само.
+    if (escapePressed() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
+        if (s.search_open) {
+            s.search_open = false;
+            s.search.clear();
+            s.dirty = true;
+        } else if (!s.selected_bricks.empty() || s.press.active() || s.select_drag.active() ||
+                   s.resizing_brick) {
+            s.press.cancel();
+            s.select_drag.cancel();
+            s.selected_bricks.clear();
+            s.drag_brick_id = 0;
+            s.drag_plan = {};
+            s.resizing_brick = false;
+            s.resize_brick_id = 0;
+        }
     }
 
     // --- Окно редактирования сниппета ---
