@@ -6,6 +6,7 @@
 
 #include "Snippet.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,10 @@ public:
     bool init(const std::string& db_path);
     void close();
     bool isOpen() const { return db_ != nullptr; }
+
+    // Выполняет work как одну транзакцию. Вызовы методов записи внутри work
+    // участвуют в ней; false или исключение откатывает все изменения.
+    bool runInTransaction(const std::function<bool()>& work);
 
     // CRUD. add() возвращает id или -1; остальные — true/false.
     // bookmark_id > 0 — сразу привязать новый сниппет к закладке (в той же транзакции).
@@ -56,14 +61,17 @@ public:
     // Возвращает значение или fallback, если ключ не найден / произошла ошибка.
     std::string getSetting(const std::string& key, const std::string& fallback = {});
 
-    // Список сниппетов с тегами: по частоте (use_count DESC), затем новые выше.
+    // Все сниппеты с тегами: по ручному порядку добавления, при равенстве —
+    // по частоте (use_count DESC), затем новые выше.
     std::vector<Snippet> getAll();
-    // Регистронезависимый поиск подстроки по названию и телу (ASCII + кириллица).
+    // Регистронезависимый поиск подстроки по названию и телу (ASCII + русская кириллица).
     std::vector<Snippet> search(const std::string& query);
 
     const std::string& lastError() const { return last_error_; }
 
 private:
+    bool beginWrite();
+    bool commitWrite();
     bool exec(const char* sql);
     bool sqlError(const char* what);
     bool saveTags(int snippet_id, const std::vector<std::string>& tags);
@@ -71,5 +79,7 @@ private:
     void rollbackQuietly();
 
     sqlite3* db_ = nullptr;
+    int transaction_depth_ = 0;
+    bool transaction_aborted_ = false;
     std::string last_error_;
 };

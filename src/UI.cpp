@@ -10,13 +10,13 @@
 #include "Transfer.h"
 
 #include "imgui.h"
+#include "imgui_stdlib.h"
 
 #include <algorithm>
-#include <array>
 #include <cfloat>
-#include <cstdio>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -27,7 +27,7 @@ constexpr const char* kSnippetDragType = "SNIP_SNIPPET";
 // --- Состояние UI между кадрами ---------------------------------------------------
 
 struct State {
-    std::array<char, 256> search{};
+    std::string search;
     bool search_open = false;
     bool focus_search = false;
     bool dirty = true;                 // нужно перечитать список сниппетов
@@ -37,14 +37,14 @@ struct State {
     bool bookmarks_dirty = true;
     int active_bookmark = 0;
 
-    std::array<char, 512> new_text{};  // inline-строка нового сниппета
+    std::string new_text;              // inline-строка нового сниппета
     bool focus_new = false;
 
     bool edit_open = false;            // окно редактирования сниппета
     int edit_id = 0;
-    std::array<char, 256> title{};
-    std::array<char, 4096> body{};
-    std::array<char, 512> tags{};
+    std::string title;
+    std::string body;
+    std::string tags;
     std::string form_error;
 
     bool delete_open = false;          // подтверждение удаления сниппета
@@ -54,7 +54,7 @@ struct State {
     bool bookmark_form_open = false;   // добавление/переименование закладки
     int bookmark_mode = 1;             // 1 — добавить, 2 — переименовать
     int bookmark_edit_id = 0;
-    std::array<char, 128> bookmark_name{};
+    std::string bookmark_name;
     std::string bookmark_error;
 
     bool delete_bookmark_open = false;
@@ -71,7 +71,7 @@ struct State {
     // Окно экспорта/импорта JSON.
     bool transfer_open = false;
     int transfer_mode = 1;           // 1 — экспорт, 2 — импорт
-    std::array<char, 1024> transfer_path{};
+    std::string transfer_path;
     std::string transfer_result;
     bool transfer_error = false;
 };
@@ -87,11 +87,6 @@ bool escapePressed() {
            ImGui::IsKeyPressed(ImGuiKey_Escape);
 }
 
-template <std::size_t N>
-void copyTo(std::array<char, N>& dst, const std::string& src) {
-    std::snprintf(dst.data(), dst.size(), "%s", src.c_str());
-}
-
 std::string trim(const std::string& text) {
     const auto begin = text.find_first_not_of(" \t\n\r\f\v");
     if (begin == std::string::npos) {
@@ -105,8 +100,8 @@ void openEditForm(const Snippet& snippet) {
     State& s = state();
     s.edit_id = snippet.id;
     s.form_error.clear();
-    copyTo(s.title, snippet.title);
-    copyTo(s.body, snippet.body);
+    s.title = snippet.title;
+    s.body = snippet.body;
 
     std::string joined;
     for (std::size_t i = 0; i < snippet.tags.size(); ++i) {
@@ -115,7 +110,7 @@ void openEditForm(const Snippet& snippet) {
         }
         joined += snippet.tags[i];
     }
-    copyTo(s.tags, joined);
+    s.tags = std::move(joined);
     s.edit_open = true;
 }
 
@@ -123,7 +118,7 @@ void openBookmarkForm(int mode, int id, const std::string& name) {
     State& s = state();
     s.bookmark_mode = mode;
     s.bookmark_edit_id = id;
-    copyTo(s.bookmark_name, name);
+    s.bookmark_name = name;
     s.bookmark_error.clear();
     s.bookmark_form_open = true;
 }
@@ -138,8 +133,7 @@ void openTransferForm(int mode) {
     std::error_code ec;
     const std::filesystem::path cwd = std::filesystem::current_path(ec);
     const std::filesystem::path file("snip-snippets.json");
-    const std::string path = ec ? file.string() : (cwd / file).string();
-    copyTo(s.transfer_path, path);
+    s.transfer_path = ec ? file.u8string() : (cwd / file).u8string();
     s.transfer_open = true;
 }
 
@@ -201,7 +195,8 @@ void copySnippetToClipboard(SnippetStore& store, const Snippet& snippet) {
         store.addLog("copy", "Скопировано в буфер: «" + snippet.title + "»");
     } else {
         const std::string error = store.lastError();
-        store.addLog("copy", "Ошибка копирования «" + snippet.title + "»: " + error, true);
+        store.addLog("copy", "Команда скопирована, но не удалось обновить статистику «" +
+                                 snippet.title + "»: " + error, true);
     }
 }
 
@@ -278,7 +273,7 @@ void drawUI(SnippetStore& store, bool& quit) {
             if (s.search_open) {
                 s.focus_search = true;
             } else {
-                s.search[0] = '\0';
+                s.search.clear();
                 s.dirty = true;
                 s.focus_search = false;
             }
@@ -357,20 +352,20 @@ void drawUI(SnippetStore& store, bool& quit) {
         ImGui::SetNextItemWidth(std::max(80.0f, ImGui::GetContentRegionAvail().x -
                                                    ImGui::GetFrameHeight() - style.ItemSpacing.x));
         if (ImGui::InputTextWithHint("##search", "Поиск по названию и команде...",
-                                     s.search.data(), s.search.size())) {
+                                     &s.search)) {
             s.dirty = true;
         }
         ImGui::SameLine();
         if (ImGui::Button("×", ImVec2(ImGui::GetFrameHeight(), 0.0f))) {
             s.search_open = false;
-            s.search[0] = '\0';
+            s.search.clear();
             s.dirty = true;
         }
     }
 
     // Перечитываем список только когда он изменился (закладка, поиск, CRUD, копирование).
     if (s.dirty) {
-        s.list = store.getBookmarkSnippets(s.active_bookmark, s.search.data());
+        s.list = store.getBookmarkSnippets(s.active_bookmark, s.search);
         s.dirty = false;
         const std::string error = store.lastError();
         if (!error.empty()) {
@@ -382,7 +377,7 @@ void drawUI(SnippetStore& store, bool& quit) {
     const float reserve = ImGui::GetFrameHeight() + style.ItemSpacing.y;
     ImGui::BeginChild("##list", ImVec2(0.0f, std::max(1.0f, ImGui::GetContentRegionAvail().y - reserve)));
     if (s.list.empty()) {
-        ImGui::TextDisabled("%s", s.search[0] != '\0'
+        ImGui::TextDisabled("%s", !s.search.empty()
                                       ? "Ничего не найдено."
                                       : "В этой закладке пока нет сниппетов — введите строку ниже.");
     }
@@ -396,7 +391,7 @@ void drawUI(SnippetStore& store, bool& quit) {
     const ImU32 col_dim = ImGui::GetColorU32(appearance::mix(fg, bg, 0.35f));
 
     // Перетаскивание меняет ручной порядок; при активном поиске оно отключено.
-    const bool can_drag = s.search[0] == '\0';
+    const bool can_drag = s.search.empty();
     for (std::size_t i = 0; i < s.list.size(); ++i) {
         const Snippet sn = s.list[i]; // копия: при drop список будет изменён
         ImGui::PushID(sn.id);
@@ -467,6 +462,7 @@ void drawUI(SnippetStore& store, bool& quit) {
                         } else {
                             const std::string error = store.lastError();
                             store.addLog("reorder", "Не удалось сохранить порядок сниппетов: " + error, true);
+                            s.dirty = true; // вернуть список к порядку, который реально сохранён
                         }
                         dropped_here = true;
                     }
@@ -524,14 +520,14 @@ void drawUI(SnippetStore& store, bool& quit) {
     }
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::InputTextWithHint("##new_snippet", "Новый сниппет: название или команда, Enter — добавить",
-                                 s.new_text.data(), s.new_text.size(),
+                                 &s.new_text,
                                  ImGuiInputTextFlags_EnterReturnsTrue)) {
-        const std::string text = trim(s.new_text.data());
+        const std::string text = trim(s.new_text);
         if (!text.empty()) {
             const std::string bookmark_name = activeBookmarkName(s);
             if (store.add(text, text, {}, s.active_bookmark) > 0) {
-                s.new_text.fill(0);
-                s.search[0] = '\0';
+                s.new_text.clear();
+                s.search.clear();
                 s.dirty = true;
                 store.addLog("add", "Добавлен сниппет «" + text + "» в закладку «" + bookmark_name + "»");
             } else {
@@ -545,7 +541,7 @@ void drawUI(SnippetStore& store, bool& quit) {
     // Esc в главном окне закрывает строку поиска (если она открыта).
     if (s.search_open && escapePressed()) {
         s.search_open = false;
-        s.search[0] = '\0';
+        s.search.clear();
         s.dirty = true;
     }
 
@@ -560,17 +556,17 @@ void drawUI(SnippetStore& store, bool& quit) {
             if (escapePressed()) {
                 open = false;
             }
-            ImGui::InputText("Название", s.title.data(), s.title.size());
-            ImGui::InputTextMultiline("Команда", s.body.data(), s.body.size(),
+            ImGui::InputText("Название", &s.title);
+            ImGui::InputTextMultiline("Команда", &s.body,
                                       ImVec2(-FLT_MIN, ImGui::GetTextLineHeightWithSpacing() * 6.0f));
-            ImGui::InputTextWithHint("Теги", "через запятую: linux, git", s.tags.data(), s.tags.size());
+            ImGui::InputTextWithHint("Теги", "через запятую: linux, git", &s.tags);
             if (!s.form_error.empty()) {
                 ImGui::TextColored(red, "%s", s.form_error.c_str());
             }
             ImGui::Spacing();
             if (ImGui::Button("Сохранить")) {
-                const std::string new_title = s.title.data();
-                if (store.update(s.edit_id, s.title.data(), s.body.data(), parseTags(s.tags.data()))) {
+                const std::string new_title = s.title;
+                if (store.update(s.edit_id, s.title, s.body, parseTags(s.tags.c_str()))) {
                     store.addLog("update", "Изменён сниппет «" + new_title + "» (#" +
                                                std::to_string(s.edit_id) + ")");
                     s.dirty = true;
@@ -645,13 +641,13 @@ void drawUI(SnippetStore& store, bool& quit) {
             ImGui::TextUnformatted(s.bookmark_mode == 1 ? "Новая закладка" : "Переименовать закладку");
             ImGui::Separator();
             ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16.0f);
-            ImGui::InputText("Название", s.bookmark_name.data(), s.bookmark_name.size());
+            ImGui::InputText("Название", &s.bookmark_name);
             if (!s.bookmark_error.empty()) {
                 ImGui::TextColored(red, "%s", s.bookmark_error.c_str());
             }
             ImGui::Spacing();
             if (ImGui::Button("Сохранить")) {
-                const std::string name = s.bookmark_name.data();
+                const std::string name = s.bookmark_name;
                 bool ok = false;
                 if (s.bookmark_mode == 1) {
                     const int new_id = store.addBookmark(name);
@@ -797,11 +793,11 @@ void drawUI(SnippetStore& store, bool& quit) {
             ImGui::TextUnformatted(is_export ? "Файл JSON для экспорта:"
                                              : "Файл JSON для импорта:");
             ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::InputText("##transfer_path", s.transfer_path.data(), s.transfer_path.size());
+            ImGui::InputText("##transfer_path", &s.transfer_path);
             ImGui::Spacing();
 
             if (ImGui::Button(is_export ? "Экспортировать" : "Импортировать")) {
-                const std::string path = trim(s.transfer_path.data());
+                const std::string path = trim(s.transfer_path);
                 if (path.empty()) {
                     s.transfer_result = "Укажите путь к файлу";
                     s.transfer_error = true;

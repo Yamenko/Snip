@@ -1,19 +1,11 @@
-// snip — платформенные настройки. Единственное место с проверками ОС (#if).
+// snip — платформенные настройки окна, OpenGL и шрифтов.
+// Файловые утилиты с UTF-8 и атомарной заменой — в FileSystem.cpp.
 
 #include "Platform.h"
 
 #include <GLFW/glfw3.h>
 
-#include <cstdlib>
-#include <filesystem>
-
 namespace {
-
-#if defined(_WIN32)
-constexpr bool kWindows = true;
-#else
-constexpr bool kWindows = false;
-#endif
 
 #if defined(__APPLE__)
 constexpr bool kApple = true;
@@ -58,30 +50,6 @@ float primaryContentScale() {
         glfwGetMonitorContentScale(monitor, &sx, &sy);
     }
     return sx > 0.0f ? sx : 1.0f;
-}
-
-std::string defaultDbPath() {
-    namespace fs = std::filesystem;
-    if constexpr (kWindows) {
-        const char* base = std::getenv("LOCALAPPDATA");
-        if (base == nullptr || *base == '\0') {
-            base = std::getenv("APPDATA");
-        }
-        if (base == nullptr || *base == '\0') {
-            return "snippets.db";
-        }
-        return (fs::path(base) / "snip" / "snippets.db").string();
-    } else {
-        const char* xdg = std::getenv("XDG_DATA_HOME");
-        if (xdg != nullptr && *xdg != '\0') {
-            return (fs::path(xdg) / "snip" / "snippets.db").string();
-        }
-        const char* home = std::getenv("HOME");
-        if (home == nullptr || *home == '\0') {
-            return "snippets.db";
-        }
-        return (fs::path(home) / ".local" / "share" / "snip" / "snippets.db").string();
-    }
 }
 
 } // namespace platform

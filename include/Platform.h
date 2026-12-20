@@ -23,4 +23,8 @@ const std::vector<const char*>& fontPaths();
 std::string defaultDbPath();
 float primaryContentScale();
 
+// Атомарно заменяет target файлом source. Пути задаются в UTF-8.
+// При ошибке возвращает false и заполняет error.
+bool replaceFileAtomically(const std::string& source, const std::string& target, std::string& error);
+
 } // namespace platform

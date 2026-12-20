@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -49,21 +50,63 @@ bool hasBookmark(const std::vector<Bookmark>& bookmarks, int id, const std::stri
 
 void removeDbFiles(const std::filesystem::path& db_path) {
     std::error_code ec;
-    const std::string base = db_path.string();
     std::filesystem::remove(db_path, ec);
-    std::filesystem::remove(base + "-journal", ec);
-    std::filesystem::remove(base + "-wal", ec);
-    std::filesystem::remove(base + "-shm", ec);
+    for (const char* suffix : {"-journal", "-wal", "-shm"}) {
+        std::filesystem::path sidecar = db_path;
+        sidecar += suffix;
+        std::filesystem::remove(sidecar, ec);
+    }
+}
+
+bool execSql(const std::filesystem::path& db_path, const std::string& sql) {
+    sqlite3* db = nullptr;
+    const std::string utf8_path = db_path.u8string();
+    if (sqlite3_open(utf8_path.c_str(), &db) != SQLITE_OK) {
+        std::fprintf(stderr, "SQL open failed: %s (%s)\n",
+                     db != nullptr ? sqlite3_errmsg(db) : "no handle", utf8_path.c_str());
+        if (db != nullptr) {
+            sqlite3_close(db);
+        }
+        return false;
+    }
+    char* message = nullptr;
+    const int rc = sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &message);
+    if (rc != SQLITE_OK) {
+        std::fprintf(stderr, "SQL setup failed: %s\n", message != nullptr ? message : sqlite3_errmsg(db));
+    }
+    sqlite3_free(message);
+    return sqlite3_close(db) == SQLITE_OK && rc == SQLITE_OK;
+}
+
+bool writeFile(const std::filesystem::path& path, const std::string& text) {
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    file.write(text.data(), static_cast<std::streamsize>(text.size()));
+    file.close();
+    return static_cast<bool>(file);
+}
+
+int bookmarkId(SnippetStore& store, const std::string& name) {
+    for (const Bookmark& bookmark : store.getBookmarks()) {
+        if (bookmark.name == name) {
+            return bookmark.id;
+        }
+    }
+    return 0;
+}
+
+transfer::ImportResult importText(SnippetStore& store, const std::filesystem::path& path,
+                                  const std::string& text) {
+    if (!writeFile(path, text)) {
+        transfer::ImportResult result;
+        result.error = "Не удалось записать тестовый JSON";
+        return result;
+    }
+    return transfer::importJson(store, path.u8string());
 }
 
 // Создаёт БД старого формата (без колонки position) для проверки миграции.
-void createLegacyDb(const std::filesystem::path& db_path) {
-    sqlite3* db = nullptr;
-    if (sqlite3_open(db_path.string().c_str(), &db) != SQLITE_OK) {
-        sqlite3_close(db);
-        return;
-    }
-    const char* sql =
+bool createLegacyDb(const std::filesystem::path& db_path) {
+    return execSql(db_path,
         "CREATE TABLE snippets (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, "
         "body TEXT NOT NULL, created_at INTEGER, last_used INTEGER, use_count INTEGER DEFAULT 0);"
         "CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE);"
@@ -71,9 +114,339 @@ void createLegacyDb(const std::filesystem::path& db_path) {
         "FOREIGN KEY(snippet_id) REFERENCES snippets(id) ON DELETE CASCADE, "
         "FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE);"
         "INSERT INTO snippets(title, body, created_at, last_used, use_count) "
-        "VALUES ('Legacy', 'echo legacy', 1, 0, 0);";
-    sqlite3_exec(db, sql, nullptr, nullptr, nullptr);
-    sqlite3_close(db);
+        "VALUES ('Legacy', 'echo legacy', 1, 0, 0);"
+        "INSERT INTO tags(name) VALUES ('dup');"
+        "INSERT INTO snippet_tags(snippet_id, tag_id) VALUES (1, 1), (1, 1);");
+}
+
+void testLegacyBookmarkMigration() {
+    namespace fs = std::filesystem;
+    const fs::path db_path = fs::temp_directory_path() / "snip_legacy_bookmarks_test.db";
+    removeDbFiles(db_path);
+    CHECK(execSql(db_path,
+        "CREATE TABLE snippets (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, "
+        "body TEXT NOT NULL, created_at INTEGER, last_used INTEGER, use_count INTEGER DEFAULT 0, "
+        "position INTEGER DEFAULT 0);"
+        "CREATE TABLE bookmarks (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, "
+        "position INTEGER NOT NULL DEFAULT 0);"
+        "CREATE TABLE bookmark_snippets (bookmark_id INTEGER NOT NULL, snippet_id INTEGER NOT NULL, "
+        "PRIMARY KEY(bookmark_id, snippet_id), "
+        "FOREIGN KEY(bookmark_id) REFERENCES bookmarks(id) ON DELETE CASCADE, "
+        "FOREIGN KEY(snippet_id) REFERENCES snippets(id) ON DELETE CASCADE);"
+        "INSERT INTO snippets(id, title, body, created_at, last_used, use_count, position) VALUES "
+        "(1, 'one', 'cmd1', 10, 0, 0, 0), (2, 'two', 'cmd2', 20, 0, 0, 1);"
+        "INSERT INTO bookmarks(id, name, position) VALUES (1, 'A', 0), (2, 'B', 1);"
+        "INSERT INTO bookmark_snippets(bookmark_id, snippet_id) VALUES (1, 2), (1, 1), (2, 1), (2, 2);"));
+    {
+        SnippetStore store;
+        CHECK(store.init(db_path.u8string()));
+        CHECK(store.isOpen());
+        const std::vector<Snippet> a = store.getBookmarkSnippets(1, "");
+        const std::vector<Snippet> b = store.getBookmarkSnippets(2, "");
+        CHECK(a.size() == 2 && b.size() == 2);
+        if (a.size() == 2 && b.size() == 2) {
+            CHECK(a[0].id == 1 && a[1].id == 2);
+            CHECK(b[0].id == 1 && b[1].id == 2);
+        }
+        CHECK(store.reorderBookmark(1, {2, 1}));
+        const std::vector<Snippet> a_after = store.getBookmarkSnippets(1, "");
+        const std::vector<Snippet> b_after = store.getBookmarkSnippets(2, "");
+        CHECK(a_after.size() == 2 && b_after.size() == 2);
+        if (a_after.size() == 2 && b_after.size() == 2) {
+            CHECK(a_after[0].id == 2 && a_after[1].id == 1);
+            CHECK(b_after[0].id == 1 && b_after[1].id == 2);
+        }
+    }
+    removeDbFiles(db_path);
+}
+
+void testImportAtomicityAndValidation() {
+    namespace fs = std::filesystem;
+    const fs::path db_path = fs::temp_directory_path() / "snip_import_validation_test.db";
+    const fs::path json_path = fs::temp_directory_path() / "snip_import_validation_test.json";
+    removeDbFiles(db_path);
+    {
+        SnippetStore store;
+        CHECK(store.init(db_path.u8string()));
+
+        // Конверт должен явно определять поддерживаемый формат и версию.
+        transfer::ImportResult result = importText(store, json_path,
+            R"({"format":"other","version":1,"snippets":[]})");
+        CHECK(!result.ok);
+        CHECK(store.getAll().empty());
+        result = importText(store, json_path,
+            R"({"format":"snip-snippets","version":2,"snippets":[]})");
+        CHECK(!result.ok);
+        result = importText(store, json_path, R"({"snippets":[]})");
+        CHECK(!result.ok);
+
+        // BOM, экранирование, суррогатная пара emoji и нулевая статистика.
+        const std::string utf8_bom = "\xEF\xBB\xBF";
+        result = importText(store, json_path, utf8_bom +
+            R"({"format":"snip-snippets","version":1,"bookmarks":["Новая"],"snippets":[{"title":"T \"кот\" \uD83D\uDE00","body":"line1\nline2\t\\","tags":["тег"],"bookmarks":["Новая"],"use_count":0,"created_at":0,"last_used":0}]})");
+        CHECK(result.ok);
+        CHECK(result.added == 1);
+        CHECK(result.skipped == 0);
+        CHECK(result.bookmarks_created == 1);
+        const std::vector<Snippet> imported = store.getAll();
+        CHECK(imported.size() == 1);
+        if (imported.size() == 1) {
+            CHECK(imported[0].title == "T \"кот\" \xF0\x9F\x98\x80");
+            CHECK(imported[0].body == "line1\nline2\t\\");
+            CHECK(imported[0].use_count == 0);
+            CHECK(imported[0].created_at == 0);
+            CHECK(imported[0].last_used == 0);
+            CHECK(hasTag(imported[0], "тег"));
+        }
+        CHECK(store.getBookmarkSnippets(bookmarkId(store, "Новая"), "").size() == 1);
+
+        // Одиночный суррогат заменяется на U+FFFD; следующий корректный escape
+        // не должен теряться вместе с ним.
+        result = importText(store, json_path,
+            R"({"format":"snip-snippets","version":1,"snippets":[{"title":"\uDE00","body":"x"}]})");
+        CHECK(result.ok && result.added == 1);
+        result = importText(store, json_path,
+            R"({"format":"snip-snippets","version":1,"snippets":[{"title":"\uD83D\u0041","body":"y"}]})");
+        CHECK(result.ok && result.added == 1);
+        const std::string replacement = "\xEF\xBF\xBD";
+        CHECK(store.search("x").size() == 1);
+        if (store.search("x").size() == 1) {
+            CHECK(store.search("x")[0].title == replacement);
+        }
+        CHECK(store.search("y").size() == 1);
+        if (store.search("y").size() == 1) {
+            CHECK(store.search("y")[0].title == replacement + "A");
+        }
+
+        // Некорректный JSON: сырой UTF-8, ведущий ноль, дублирующийся ключ.
+        std::string invalid_utf8 =
+            R"({"format":"snip-snippets","version":1,"snippets":[{"title":")";
+        invalid_utf8.push_back(static_cast<char>(0xC3));
+        invalid_utf8 += R"(","body":"x"}]})";
+        const std::size_t count_before = store.getAll().size();
+        result = importText(store, json_path, invalid_utf8);
+        CHECK(!result.ok);
+        result = importText(store, json_path,
+            R"({"format":"snip-snippets","version":1,"snippets":[{"title":"z","body":"z","use_count":01}]})");
+        CHECK(!result.ok);
+        result = importText(store, json_path,
+            R"({"format":"snip-snippets","version":1,"snippets":[],"snippets":[]})");
+        CHECK(!result.ok);
+        CHECK(store.getAll().size() == count_before);
+
+        // Некорректные элементы пропускаются, а не обрывают весь импорт.
+        result = importText(store, json_path,
+            R"({"format":"snip-snippets","version":1,"snippets":[5,{"title":"   ","body":"bad"},{"title":"ok","body":"ok-body","bookmarks":[]}]})");
+        CHECK(result.ok);
+        CHECK(result.added == 1);
+        CHECK(result.skipped == 2);
+        CHECK(store.search("ok-body").size() == 1);
+
+        // NUL внутри строк не делает разные заголовки/тела одним дубликатом.
+        result = importText(store, json_path,
+            R"({"format":"snip-snippets","version":1,"snippets":[{"title":"a\u0000b","body":"c"},{"title":"a","body":"b\u0000c"}]})");
+        CHECK(result.ok);
+        CHECK(result.added == 2);
+        CHECK(result.skipped == 0);
+
+        // Количество узлов ограничено: даже корректный по размеру JSON не
+        // должен позволять исчерпать память миллионами пустых значений.
+        std::string too_many_nodes =
+            R"({"format":"snip-snippets","version":1,"snippets":[],"padding":[)";
+        too_many_nodes.reserve(2 * 1024 * 1024 + 128);
+        for (int i = 0; i < 1000000; ++i) {
+            too_many_nodes += "0,";
+        }
+        too_many_nodes += "0]}";
+        result = importText(store, json_path, too_many_nodes);
+        CHECK(!result.ok);
+        CHECK(result.error.find("Слишком много элементов JSON") != std::string::npos);
+
+        // Файл больше допустимого не читается целиком.
+        const fs::path huge_path = fs::temp_directory_path() / "snip_import_too_large_test.json";
+        {
+            std::ofstream huge(huge_path, std::ios::binary | std::ios::trunc);
+            huge.seekp(64 * 1024 * 1024);
+            huge.put('\0');
+        }
+        result = transfer::importJson(store, huge_path.u8string());
+        CHECK(!result.ok);
+        CHECK(result.error.find("слишком большой") != std::string::npos);
+        fs::remove(huge_path);
+    }
+    removeDbFiles(db_path);
+
+    // Сбой в середине импорта откатывает и закладки, и уже добавленные сниппеты.
+    const fs::path rollback_db = fs::temp_directory_path() / "snip_import_rollback_test.db";
+    removeDbFiles(rollback_db);
+    {
+        SnippetStore store;
+        CHECK(store.init(rollback_db.u8string()));
+        CHECK(execSql(rollback_db,
+            "CREATE TRIGGER fail_import BEFORE INSERT ON snippets "
+            "WHEN NEW.title = 'FAIL' BEGIN SELECT RAISE(ABORT, 'forced'); END;"));
+        const transfer::ImportResult failed = importText(store, json_path,
+            R"({"format":"snip-snippets","version":1,"bookmarks":["Лишняя"],"snippets":[{"title":"OK","body":"one","bookmarks":["Лишняя"],"tags":["tag"],"use_count":7,"created_at":5,"last_used":6},{"title":"FAIL","body":"two","bookmarks":["Лишняя"]},{"title":"Never","body":"three"}]})");
+        CHECK(!failed.ok);
+        CHECK(!failed.error.empty());
+        CHECK(failed.added == 0);
+        CHECK(failed.skipped == 0);
+        CHECK(failed.bookmarks_created == 0);
+        CHECK(store.getAll().empty());
+        CHECK(store.getBookmarks().size() == 1);
+        CHECK(bookmarkId(store, "Лишняя") == 0);
+
+        // После отката БД пригодна для следующей операции.
+        const transfer::ImportResult retried = importText(store, json_path,
+            R"({"format":"snip-snippets","version":1,"snippets":[{"title":"Good","body":"after rollback"}]})");
+        CHECK(retried.ok && retried.added == 1);
+    }
+    removeDbFiles(rollback_db);
+    fs::remove(json_path);
+}
+
+void testDuplicateMembershipAndStats() {
+    namespace fs = std::filesystem;
+    const fs::path db_path = fs::temp_directory_path() / "snip_import_duplicate_membership_test.db";
+    const fs::path json_path = fs::temp_directory_path() / "snip_import_duplicate_membership_test.json";
+    removeDbFiles(db_path);
+    {
+        SnippetStore store;
+        CHECK(store.init(db_path.u8string()));
+        const int general = bookmarkId(store, "Общие");
+        const int existing_id = store.add("Title", "command", {"old-tag"}, general);
+        CHECK(existing_id > 0);
+        const transfer::ImportResult result = importText(store, json_path,
+            R"({"format":"snip-snippets","version":1,"bookmarks":["Общие","Новая"],"snippets":[{"title":"Title","body":"command","tags":["new-tag"],"bookmarks":["Новая"],"use_count":99,"created_at":123,"last_used":456}]})");
+        CHECK(result.ok);
+        CHECK(result.added == 0);
+        CHECK(result.skipped == 1);
+        CHECK(result.bookmarks_created == 1);
+        const int fresh = bookmarkId(store, "Новая");
+        CHECK(fresh > 0);
+        CHECK(store.getBookmarkSnippets(general, "").size() == 1);
+        const std::vector<Snippet> added_to_fresh = store.getBookmarkSnippets(fresh, "");
+        CHECK(added_to_fresh.size() == 1);
+        if (added_to_fresh.size() == 1) {
+            CHECK(added_to_fresh[0].id == existing_id);
+            // Дубликат не перезаписывает содержимое и статистику оригинала.
+            CHECK(added_to_fresh[0].use_count == 0);
+            CHECK(added_to_fresh[0].created_at > 0);
+            CHECK(hasTag(added_to_fresh[0], "old-tag"));
+            CHECK(!hasTag(added_to_fresh[0], "new-tag"));
+        }
+
+        // Пустой bookmarks[] у дубликата не должен принудительно добавлять его
+        // в закладку по умолчанию: иначе повторный импорт меняет членство.
+        const int unassigned_id = store.add("Unassigned", "no bookmark", {});
+        CHECK(unassigned_id > 0);
+        const std::size_t bookmarks_before = store.getBookmarks().size();
+        const transfer::ImportResult empty_membership = importText(store, json_path,
+            R"({"format":"snip-snippets","version":1,"bookmarks":[],"snippets":[{"title":"Unassigned","body":"no bookmark","bookmarks":[]}]})");
+        CHECK(empty_membership.ok);
+        CHECK(empty_membership.added == 0);
+        CHECK(empty_membership.skipped == 1);
+        CHECK(empty_membership.bookmarks_created == 0);
+        CHECK(store.getBookmarks().size() == bookmarks_before);
+        CHECK(store.getBookmarkSnippets(general, "").size() == 1);
+        CHECK(store.getBookmarkSnippets(fresh, "").size() == 1);
+    }
+    removeDbFiles(db_path);
+    fs::remove(json_path);
+}
+
+void testNestedTransactions() {
+    namespace fs = std::filesystem;
+    const fs::path db_path = fs::temp_directory_path() / "snip_nested_transaction_test.db";
+    removeDbFiles(db_path);
+    {
+        SnippetStore store;
+        CHECK(store.init(db_path.u8string()));
+        const int bookmark = bookmarkId(store, "Общие");
+        const bool outer = store.runInTransaction([&]() -> bool {
+            CHECK(store.add("A", "a", {}, bookmark) > 0);
+            const bool inner = store.runInTransaction([]() -> bool { return false; });
+            CHECK(!inner);
+            // После отмены вложенной операции внешняя транзакция rollback-only:
+            // новая запись не должна открыть и закоммитить свою транзакцию.
+            CHECK(store.add("C", "c", {}, bookmark) == -1);
+            CHECK(!store.lastError().empty());
+            return true;
+        });
+        CHECK(!outer);
+        CHECK(store.getAll().empty());
+        CHECK(store.getBookmarkSnippets(bookmark, "").empty());
+
+        // После отката хранилище снова принимает обычные и вложенные операции.
+        const bool committed = store.runInTransaction([&]() -> bool {
+            if (store.add("D", "d", {}, bookmark) <= 0) {
+                return false;
+            }
+            return store.runInTransaction([&]() -> bool {
+                return store.add("E", "e", {}, bookmark) > 0;
+            });
+        });
+        CHECK(committed);
+        CHECK(store.search("d").size() == 1);
+        CHECK(store.search("e").size() == 1);
+        CHECK(store.getBookmarkSnippets(bookmark, "").size() == 2);
+    }
+    removeDbFiles(db_path);
+}
+
+void testUtf8PathsAndAtomicExport() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path base = fs::temp_directory_path() / fs::u8path("snip_тест_导出");
+    fs::remove_all(base, ec);
+    CHECK(fs::create_directories(base, ec));
+    const fs::path export_path = base / fs::u8path("экспорт сниппетов.json");
+    {
+        SnippetStore source;
+        CHECK(source.init((base / fs::u8path("вложенная") / "база.db").u8string()));
+        CHECK(source.isOpen());
+        CHECK(source.add("Заголовок", "эхо привет", {"тег"}, bookmarkId(source, "Общие")) > 0);
+
+        CHECK(writeFile(export_path, "старое содержимое"));
+        const transfer::ExportResult exported = transfer::exportJson(source, export_path.u8string());
+        CHECK(exported.ok);
+        CHECK(exported.count == 1);
+        {
+            std::ifstream file(export_path, std::ios::binary);
+            const std::string content((std::istreambuf_iterator<char>(file)),
+                                      std::istreambuf_iterator<char>());
+            CHECK(content.find("\"format\": \"snip-snippets\"") != std::string::npos);
+            CHECK(content.find("эхо привет") != std::string::npos);
+        }
+        fs::path temporary = export_path;
+        temporary += ".tmp";
+        CHECK(!fs::exists(temporary));
+
+        // Если временный файл открыть нельзя, старый экспорт остаётся целым.
+        CHECK(writeFile(export_path, "старое содержимое"));
+        CHECK(fs::create_directory(temporary, ec));
+        const transfer::ExportResult failed = transfer::exportJson(source, export_path.u8string());
+        CHECK(!failed.ok);
+        CHECK(!failed.error.empty());
+        {
+            std::ifstream old_file(export_path, std::ios::binary);
+            const std::string old_content((std::istreambuf_iterator<char>(old_file)),
+                                          std::istreambuf_iterator<char>());
+            CHECK(old_content == "старое содержимое");
+        }
+        CHECK(fs::remove(temporary, ec));
+        // После устранения причины сбоя экспорт снова заменяет старый файл.
+        CHECK(transfer::exportJson(source, export_path.u8string()).ok);
+
+        SnippetStore target;
+        CHECK(target.init((base / fs::u8path("приём") / "база2.db").u8string()));
+        CHECK(target.isOpen());
+        const transfer::ImportResult imported = transfer::importJson(target, export_path.u8string());
+        CHECK(imported.ok);
+        CHECK(imported.added == 1);
+        CHECK(target.search("привет").size() == 1);
+    }
+    fs::remove_all(base, ec);
 }
 
 } // namespace
@@ -81,9 +454,9 @@ void createLegacyDb(const std::filesystem::path& db_path) {
 int main() {
     namespace fs = std::filesystem;
 
-    const fs::path db_path = fs::temp_directory_path() / "snip_store_test.db";
+    const fs::path db_path = fs::temp_directory_path() / "snip_store_regression.db";
     removeDbFiles(db_path);
-    createLegacyDb(db_path);
+    CHECK(createLegacyDb(db_path));
 
     // --- Проверки до инициализации ---
     {
@@ -111,6 +484,9 @@ int main() {
         if (legacy.size() == 1) {
             CHECK(legacy[0].title == "Legacy");
             CHECK(legacy[0].body == "echo legacy");
+            // Дубликат старой связи не должен ломать создание уникального индекса.
+            CHECK(legacy[0].tags.size() == 1);
+            CHECK(hasTag(legacy[0], "dup"));
         }
         CHECK(!legacy.empty() && store.remove(legacy[0].id));
     }
@@ -314,10 +690,15 @@ int main() {
         CHECK(store.getBookmarkSnippets(b_linux, "нет-такого").empty());
         CHECK(store.getBookmarkSnippets(b_git, "").empty());
         CHECK(store.getBookmarkSnippets(b_default, "").empty());
+        CHECK(store.linkBookmark(b_git, sid));
+        CHECK(store.linkBookmark(b_git, sid)); // повторная привязка идемпотентна
+        CHECK(!store.linkBookmark(999999, sid));
+        CHECK(!store.linkBookmark(b_git, 999999));
 
         // Второй сниппет и ручной порядок (как после перетаскивания).
         const int sid2 = store.add("pwd", "pwd", {}, b_linux);
         CHECK(sid2 > 0);
+        CHECK(store.linkBookmark(b_git, sid2));
         {
             const std::vector<Snippet> two = store.getBookmarkSnippets(b_linux, "");
             CHECK(two.size() == 2);
@@ -326,6 +707,21 @@ int main() {
                 CHECK(two[1].id == sid2);
             }
         }
+        {
+            // Вторая закладка имеет собственный порядок: привязка добавляет в конец.
+            const std::vector<Snippet> git = store.getBookmarkSnippets(b_git, "");
+            CHECK(git.size() == 2);
+            if (git.size() == 2) {
+                CHECK(git[0].id == sid);
+                CHECK(git[1].id == sid2);
+            }
+        }
+        // Неполный список, дубликаты и пустой список для чужой/несуществующей
+        // закладки отклоняются, ничего не меняя.
+        CHECK(!store.reorderBookmark(b_linux, {sid}));
+        CHECK(!store.reorderBookmark(b_linux, {sid, sid}));
+        CHECK(!store.reorderBookmark(999999, {}));
+        CHECK(!store.reorderBookmark(b_git, {sid}));
         CHECK(store.reorderBookmark(b_linux, {sid2, sid}));
         {
             const std::vector<Snippet> reordered = store.getBookmarkSnippets(b_linux, "");
@@ -335,8 +731,16 @@ int main() {
                 CHECK(reordered[1].id == sid);
             }
         }
-        CHECK(!store.reorderBookmark(b_git, {sid})); // sid не входит в закладку Git
-        CHECK(store.getAll().size() == 4);           // sid2 + sid + id2 + id1
+        {
+            // Перестановка в Linux не затронула порядок тех же сниппетов в Git.
+            const std::vector<Snippet> git = store.getBookmarkSnippets(b_git, "");
+            CHECK(git.size() == 2);
+            if (git.size() == 2) {
+                CHECK(git[0].id == sid);
+                CHECK(git[1].id == sid2);
+            }
+        }
+        CHECK(store.getAll().size() == 4); // sid2 + sid + id2 + id1
 
         // Привязка к несуществующей закладке — ошибка и откат транзакции.
         CHECK(store.add("bad", "bad", {}, 999999) == -1);
@@ -478,6 +882,14 @@ int main() {
         fs::remove(export_path, ec);
         removeDbFiles(import_db);
     }
+
+    // --- Регрессии: независимый порядок закладок, миграция, атомарный импорт,
+    // UTF-8 пути и атомарная замена файла экспорта ---
+    testLegacyBookmarkMigration();
+    testImportAtomicityAndValidation();
+    testDuplicateMembershipAndStats();
+    testNestedTransactions();
+    testUtf8PathsAndAtomicExport();
 
     // --- Закрытое хранилище ---
     store.close();

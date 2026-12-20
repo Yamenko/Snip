@@ -2,21 +2,29 @@
 
 #include "Transfer.h"
 
+#include "Platform.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
-#include <iterator>
+#include <limits>
 #include <map>
-#include <set>
+#include <new>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace transfer {
 namespace {
+
+constexpr std::uintmax_t kMaxImportFileSize = 64u * 1024u * 1024u;
+constexpr std::size_t kMaxJsonNodes = 1000000;
 
 // --- Запись JSON ------------------------------------------------------------------
 
@@ -93,11 +101,61 @@ struct JsonValue {
     }
 };
 
+bool isValidUtf8(std::string_view text) {
+    for (std::size_t i = 0; i < text.size();) {
+        const auto first = static_cast<unsigned char>(text[i]);
+        if (first < 0x80) {
+            ++i;
+            continue;
+        }
+
+        int length = 0;
+        std::uint32_t cp = 0;
+        std::uint32_t minimum = 0;
+        if (first >= 0xC2 && first <= 0xDF) {
+            length = 2;
+            cp = first & 0x1F;
+            minimum = 0x80;
+        } else if (first >= 0xE0 && first <= 0xEF) {
+            length = 3;
+            cp = first & 0x0F;
+            minimum = 0x800;
+        } else if (first >= 0xF0 && first <= 0xF4) {
+            length = 4;
+            cp = first & 0x07;
+            minimum = 0x10000;
+        } else {
+            return false;
+        }
+        if (i + static_cast<std::size_t>(length) > text.size()) {
+            return false;
+        }
+        for (int j = 1; j < length; ++j) {
+            const auto next = static_cast<unsigned char>(text[i + static_cast<std::size_t>(j)]);
+            if ((next & 0xC0) != 0x80) {
+                return false;
+            }
+            cp = (cp << 6) | (next & 0x3F);
+        }
+        if (cp < minimum || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            return false;
+        }
+        i += static_cast<std::size_t>(length);
+    }
+    return true;
+}
+
 class JsonParser {
 public:
     explicit JsonParser(const std::string& text) : text_(text) {}
 
     bool parse(JsonValue& out, std::string& error) {
+        // UTF-8 BOM часто добавляют редакторы Windows; для JSON он не значим.
+        if (text_.size() >= 3 && static_cast<unsigned char>(text_[0]) == 0xEF &&
+            static_cast<unsigned char>(text_[1]) == 0xBB &&
+            static_cast<unsigned char>(text_[2]) == 0xBF) {
+            pos_ = 3;
+        }
         skip();
         if (!parseValue(out, 0)) {
             error = error_.empty() ? "Ошибка разбора JSON" : error_;
@@ -114,6 +172,7 @@ public:
 private:
     const std::string& text_;
     std::size_t pos_ = 0;
+    std::size_t nodes_ = 0;
     std::string error_;
 
     bool fail(const std::string& message) {
@@ -147,6 +206,9 @@ private:
     }
 
     bool parseValue(JsonValue& out, int depth) {
+        if (++nodes_ > kMaxJsonNodes) {
+            return fail("Слишком много элементов JSON");
+        }
         if (depth > 64) {
             return fail("Слишком большая вложенность JSON");
         }
@@ -190,12 +252,18 @@ private:
         if (pos_ < text_.size() && text_[pos_] == '-') {
             ++pos_;
         }
-        const std::size_t digits_begin = pos_;
-        while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') {
-            ++pos_;
-        }
-        if (pos_ == digits_begin) {
+        if (pos_ >= text_.size() || text_[pos_] < '0' || text_[pos_] > '9') {
             return fail("Некорректное число");
+        }
+        if (text_[pos_] == '0') {
+            ++pos_;
+            if (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') {
+                return fail("Некорректное число: ведущий ноль");
+            }
+        } else {
+            while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') {
+                ++pos_;
+            }
         }
         if (pos_ < text_.size() && (text_[pos_] == '.' || text_[pos_] == 'e' || text_[pos_] == 'E')) {
             return fail("Дробные числа не поддерживаются");
@@ -258,7 +326,7 @@ private:
         while (pos_ < text_.size()) {
             const char c = text_[pos_++];
             if (c == '"') {
-                return true;
+                return isValidUtf8(out) || fail("Строка содержит невалидный UTF-8");
             }
             if (c != '\\') {
                 if (static_cast<unsigned char>(c) < 0x20) {
@@ -287,17 +355,23 @@ private:
                     }
                     if (cp >= 0xD800 && cp <= 0xDBFF) {
                         if (pos_ + 1 < text_.size() && text_[pos_] == '\\' && text_[pos_ + 1] == 'u') {
+                            const std::size_t next_escape = pos_;
                             pos_ += 2;
                             unsigned int low = 0;
                             if (!parseHex4(low)) {
                                 return false;
                             }
-                            cp = (low >= 0xDC00 && low <= 0xDFFF)
-                                     ? 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00)
-                                     : 0xFFFD;
+                            if (low >= 0xDC00 && low <= 0xDFFF) {
+                                cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                            } else {
+                                pos_ = next_escape;
+                                cp = 0xFFFD;
+                            }
                         } else {
                             cp = 0xFFFD;
                         }
+                    } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                        cp = 0xFFFD;
                     }
                     appendUtf8(out, cp);
                     break;
@@ -336,6 +410,7 @@ private:
         consume('{');
         out.type = JsonValue::Object;
         out.object.clear();
+        std::unordered_set<std::string> keys;
         skip();
         if (consume('}')) {
             return true;
@@ -345,6 +420,9 @@ private:
             std::string key;
             if (!parseString(key)) {
                 return false;
+            }
+            if (!keys.insert(key).second) {
+                return fail("Повторяющийся ключ объекта JSON");
             }
             skip();
             if (!consume(':')) {
@@ -391,10 +469,14 @@ std::vector<std::string> stringArrayField(const JsonValue& obj, const char* key)
 
 } // namespace
 
-ExportResult exportJson(SnippetStore& store, const std::string& path) {
+ExportResult exportJson(SnippetStore& store, const std::string& path) try {
     ExportResult result;
 
     const std::vector<Bookmark> bookmarks = store.getBookmarks();
+    if (!store.lastError().empty()) {
+        result.error = store.lastError();
+        return result;
+    }
     const std::vector<Snippet> snippets = store.getAll();
     if (!store.lastError().empty()) {
         result.error = store.lastError();
@@ -405,6 +487,10 @@ ExportResult exportJson(SnippetStore& store, const std::string& path) {
     std::map<int, std::vector<std::string>> membership;
     for (const Bookmark& b : bookmarks) {
         const std::vector<Snippet> items = store.getBookmarkSnippets(b.id, "");
+        if (!store.lastError().empty()) {
+            result.error = store.lastError();
+            return result;
+        }
         for (const Snippet& sn : items) {
             membership[sn.id].push_back(b.name);
         }
@@ -446,31 +532,89 @@ ExportResult exportJson(SnippetStore& store, const std::string& path) {
     out += "  ]\n";
     out += "}\n";
 
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    namespace fs = std::filesystem;
+    const fs::path target = fs::u8path(path);
+    fs::path temporary = target;
+    temporary += ".tmp";
+    std::error_code ec;
+
+    // Пишем рядом с целью и заменяем её только после успешного закрытия:
+    // прежний удачный экспорт не должен пропадать из-за частичной записи.
+    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
     if (!file) {
         result.error = "Не удалось открыть файл для записи: " + path;
         return result;
     }
     file.write(out.data(), static_cast<std::streamsize>(out.size()));
-    if (!file) {
+    file.flush();
+    const bool written = static_cast<bool>(file);
+    file.close();
+    if (!written || !file) {
+        fs::remove(temporary, ec);
         result.error = "Ошибка записи в файл: " + path;
+        return result;
+    }
+    std::string replace_error;
+    if (!platform::replaceFileAtomically(temporary.u8string(), target.u8string(), replace_error)) {
+        fs::remove(temporary, ec);
+        result.error = "Не удалось заменить файл " + path + ": " + replace_error;
         return result;
     }
 
     result.ok = true;
     result.count = static_cast<int>(snippets.size());
     return result;
+} catch (const std::bad_alloc&) {
+    ExportResult result;
+    result.error = "Недостаточно памяти для экспорта JSON";
+    return result;
 }
 
-ImportResult importJson(SnippetStore& store, const std::string& path) {
+ImportResult importJson(SnippetStore& store, const std::string& path) try {
     ImportResult result;
 
-    std::ifstream file(path, std::ios::binary);
+    if (!store.isOpen()) {
+        result.error = "Хранилище не инициализировано";
+        return result;
+    }
+
+    namespace fs = std::filesystem;
+    const fs::path file_path = fs::u8path(path);
+    std::error_code ec;
+    const std::uintmax_t file_size = fs::file_size(file_path, ec);
+    if (!ec && file_size > kMaxImportFileSize) {
+        result.error = "Файл слишком большой: максимум " +
+                       std::to_string(kMaxImportFileSize / (1024u * 1024u)) + " МиБ";
+        return result;
+    }
+
+    std::ifstream file(file_path, std::ios::binary);
     if (!file) {
         result.error = "Не удалось открыть файл: " + path;
         return result;
     }
-    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::string text;
+    if (!ec) {
+        text.reserve(static_cast<std::size_t>(std::min<std::uintmax_t>(file_size, kMaxImportFileSize)));
+    }
+    char buffer[64 * 1024];
+    while (file) {
+        file.read(buffer, static_cast<std::streamsize>(sizeof(buffer)));
+        const std::streamsize got = file.gcount();
+        if (got <= 0) {
+            break;
+        }
+        if (text.size() + static_cast<std::size_t>(got) > kMaxImportFileSize) {
+            result.error = "Файл слишком большой: максимум " +
+                           std::to_string(kMaxImportFileSize / (1024u * 1024u)) + " МиБ";
+            return result;
+        }
+        text.append(buffer, static_cast<std::size_t>(got));
+    }
+    if (file.bad() || (!file.eof() && file.fail())) {
+        result.error = "Ошибка чтения файла: " + path;
+        return result;
+    }
 
     JsonValue root;
     std::string parse_error;
@@ -480,119 +624,176 @@ ImportResult importJson(SnippetStore& store, const std::string& path) {
         return result;
     }
 
+    const JsonValue* format = root.get("format");
+    if (format == nullptr || format->type != JsonValue::String || format->string != "snip-snippets") {
+        result.error = "Неподдерживаемый формат JSON: ожидается \"snip-snippets\"";
+        return result;
+    }
+    const JsonValue* version = root.get("version");
+    if (version == nullptr || version->type != JsonValue::Number || version->number != 1) {
+        result.error = "Неподдерживаемая версия формата JSON: ожидается 1";
+        return result;
+    }
+
     const JsonValue* snippets = root.get("snippets");
     if (snippets == nullptr || snippets->type != JsonValue::Array) {
         result.error = "В файле нет массива \"snippets\"";
         return result;
     }
 
-    // Существующие закладки (имя -> id).
-    std::map<std::string, int> bookmark_ids;
-    for (const Bookmark& b : store.getBookmarks()) {
-        bookmark_ids[b.name] = b.id;
-    }
+    // Разбор закончен до начала записи. Все изменения БД ниже выполняются
+    // одной транзакцией: ошибка в любом элементе возвращает БД как было.
+    const bool committed = store.runInTransaction([&]() -> bool {
+        std::map<std::string, int> bookmark_ids;
+        const std::vector<Bookmark> initial_bookmarks = store.getBookmarks();
+        if (!store.lastError().empty()) {
+            result.error = store.lastError();
+            return false;
+        }
+        for (const Bookmark& b : initial_bookmarks) {
+            bookmark_ids[b.name] = b.id;
+        }
 
-    auto ensureBookmark = [&](const std::string& raw_name) -> int {
-        const std::string name = trim(raw_name);
-        if (name.empty()) {
-            return 0;
-        }
-        const auto it = bookmark_ids.find(name);
-        if (it != bookmark_ids.end()) {
-            return it->second;
-        }
-        const int id = store.addBookmark(name);
-        if (id > 0) {
+        auto ensureBookmark = [&](const std::string& raw_name, int& id) -> bool {
+            id = 0;
+            const std::string name = trim(raw_name);
+            if (name.empty()) {
+                return true;
+            }
+            const auto it = bookmark_ids.find(name);
+            if (it != bookmark_ids.end()) {
+                id = it->second;
+                return true;
+            }
+            id = store.addBookmark(name);
+            if (id <= 0) {
+                result.error = "Не удалось создать закладку «" + name + "»: " + store.lastError();
+                return false;
+            }
             bookmark_ids[name] = id;
             ++result.bookmarks_created;
-        }
-        return id;
-    };
+            return true;
+        };
 
-    // Закладки из шапки файла создаём/находим заранее (в том числе пустые).
-    if (const JsonValue* bms = root.get("bookmarks"); bms != nullptr && bms->type == JsonValue::Array) {
-        for (const JsonValue& item : bms->array) {
-            if (item.type == JsonValue::String) {
-                ensureBookmark(item.string);
-            }
-        }
-    }
-
-    // Закладка по умолчанию — первая существующая (обычно «Общие»).
-    int default_bookmark = 0;
-    for (const Bookmark& b : store.getBookmarks()) {
-        default_bookmark = b.id;
-        break;
-    }
-    if (default_bookmark == 0) {
-        default_bookmark = ensureBookmark("Общие");
-    }
-    if (default_bookmark <= 0) {
-        result.error = "Не удалось определить закладку по умолчанию";
-        return result;
-    }
-
-    // Уже существующие сниппеты (ключ title + '\0' + body) — для пропуска дубликатов.
-    std::set<std::string> existing;
-    for (const Snippet& sn : store.getAll()) {
-        existing.insert(sn.title + '\0' + sn.body);
-    }
-
-    for (const JsonValue& item : snippets->array) {
-        if (item.type != JsonValue::Object) {
-            ++result.skipped;
-            continue;
-        }
-        const std::string title = stringField(item, "title");
-        const std::string body = stringField(item, "body");
-        if (title.empty() || body.empty()) {
-            ++result.skipped;
-            continue;
-        }
-        const std::string key = title + '\0' + body;
-        if (existing.count(key) != 0) {
-            ++result.skipped;
-            continue;
-        }
-
-        std::vector<int> bookmark_list;
-        for (const std::string& name : stringArrayField(item, "bookmarks")) {
-            const int id = ensureBookmark(name);
-            if (id > 0) {
-                bookmark_list.push_back(id);
-            }
-        }
-        const int primary = bookmark_list.empty() ? default_bookmark : bookmark_list.front();
-        const std::vector<std::string> tags = stringArrayField(item, "tags");
-
-        const int new_id = store.add(title, body, tags, primary);
-        if (new_id <= 0) {
-            result.error = "Не удалось добавить сниппет «" + title + "»: " + store.lastError();
-            return result;
-        }
-        for (std::size_t k = 1; k < bookmark_list.size(); ++k) {
-            if (bookmark_list[k] != primary && !store.linkBookmark(bookmark_list[k], new_id)) {
-                result.error = "Не удалось привязать сниппет «" + title + "» к закладке: " + store.lastError();
-                return result;
+        // Закладки из шапки файла создаём/находим заранее (в том числе пустые).
+        if (const JsonValue* bms = root.get("bookmarks"); bms != nullptr && bms->type == JsonValue::Array) {
+            for (const JsonValue& item : bms->array) {
+                int unused = 0;
+                if (item.type == JsonValue::String && !ensureBookmark(item.string, unused)) {
+                    return false;
+                }
             }
         }
 
-        const int use_count = static_cast<int>(std::clamp<std::int64_t>(intField(item, "use_count"), 0, 1000000000));
-        const std::int64_t created_at = intField(item, "created_at");
-        const std::int64_t last_used = intField(item, "last_used");
-        if (use_count > 0 || created_at > 0 || last_used > 0) {
+        // Закладка по умолчанию — первая существующая (обычно «Общие»).
+        const std::vector<Bookmark> bookmarks = store.getBookmarks();
+        if (!store.lastError().empty()) {
+            result.error = store.lastError();
+            return false;
+        }
+        int default_bookmark = bookmarks.empty() ? 0 : bookmarks.front().id;
+        if (default_bookmark == 0 && !ensureBookmark("Общие", default_bookmark)) {
+            return false;
+        }
+        if (default_bookmark <= 0) {
+            result.error = "Не удалось определить закладку по умолчанию";
+            return false;
+        }
+
+        // Пара title+body как ключ, без склейки через NUL: NUL допустим в строке.
+        std::map<std::pair<std::string, std::string>, int> existing;
+        const std::vector<Snippet> stored = store.getAll();
+        if (!store.lastError().empty()) {
+            result.error = store.lastError();
+            return false;
+        }
+        for (const Snippet& sn : stored) {
+            existing.emplace(std::make_pair(sn.title, sn.body), sn.id);
+        }
+
+        for (const JsonValue& item : snippets->array) {
+            if (item.type != JsonValue::Object) {
+                ++result.skipped;
+                continue;
+            }
+            const std::string title = stringField(item, "title");
+            const std::string body = stringField(item, "body");
+            if (trim(title).empty() || body.empty()) {
+                ++result.skipped;
+                continue;
+            }
+
+            std::vector<int> bookmark_list;
+            for (const std::string& name : stringArrayField(item, "bookmarks")) {
+                int id = 0;
+                if (!ensureBookmark(name, id)) {
+                    return false;
+                }
+                if (id > 0 && std::find(bookmark_list.begin(), bookmark_list.end(), id) == bookmark_list.end()) {
+                    bookmark_list.push_back(id);
+                }
+            }
+            const auto existing_it = existing.find(std::make_pair(title, body));
+            if (existing_it != existing.end()) {
+                // Содержимое дубликата не перезаписываем, но недостающие
+                // закладки восстанавливаем: иначе перенос теряет членство.
+                for (const int bookmark_id : bookmark_list) {
+                    if (!store.linkBookmark(bookmark_id, existing_it->second)) {
+                        result.error = "Не удалось привязать существующий сниппет «" + title +
+                                       "» к закладке: " + store.lastError();
+                        return false;
+                    }
+                }
+                ++result.skipped;
+                continue;
+            }
+
+            if (bookmark_list.empty()) {
+                bookmark_list.push_back(default_bookmark);
+            }
+            const int primary = bookmark_list.front();
+            const std::vector<std::string> tags = stringArrayField(item, "tags");
+            const int new_id = store.add(title, body, tags, primary);
+            if (new_id <= 0) {
+                result.error = "Не удалось добавить сниппет «" + title + "»: " + store.lastError();
+                return false;
+            }
+            for (std::size_t k = 1; k < bookmark_list.size(); ++k) {
+                if (!store.linkBookmark(bookmark_list[k], new_id)) {
+                    result.error = "Не удалось привязать сниппет «" + title +
+                                   "» к закладке: " + store.lastError();
+                    return false;
+                }
+            }
+
+            const int use_count = static_cast<int>(std::clamp<std::int64_t>(
+                intField(item, "use_count"), 0, std::numeric_limits<int>::max()));
+            const std::int64_t created_at = intField(item, "created_at");
+            const std::int64_t last_used = intField(item, "last_used");
             if (!store.setSnippetStats(new_id, use_count, created_at, last_used)) {
                 result.error = "Не удалось восстановить статистику сниппета «" + title + "»: " +
                                store.lastError();
-                return result;
+                return false;
             }
-        }
 
-        existing.insert(key);
-        ++result.added;
+            existing.emplace(std::make_pair(title, body), new_id);
+            ++result.added;
+        }
+        return true;
+    });
+
+    if (!committed) {
+        const std::string error = !result.error.empty() ? result.error : store.lastError();
+        result = ImportResult{};
+        result.error = error.empty() ? "Не удалось импортировать данные" : error;
+        return result;
     }
 
     result.ok = true;
+    return result;
+} catch (const std::bad_alloc&) {
+    ImportResult result;
+    result.error = "Недостаточно памяти для импорта JSON";
     return result;
 }
 

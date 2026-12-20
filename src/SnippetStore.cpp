@@ -24,6 +24,7 @@ struct Stmt {
         if (sqlite3_prepare_v2(db, sql, -1, &s, nullptr) != SQLITE_OK) {
             s = nullptr;
         }
+        ok = s != nullptr;
     }
     ~Stmt() { sqlite3_finalize(s); }
     Stmt(const Stmt&) = delete;
@@ -149,7 +150,6 @@ CREATE TABLE IF NOT EXISTS snippet_tags (
     FOREIGN KEY(snippet_id) REFERENCES snippets(id) ON DELETE CASCADE,
     FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_snippet_tags_pair ON snippet_tags(snippet_id, tag_id);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -162,6 +162,7 @@ CREATE TABLE IF NOT EXISTS bookmarks (
 CREATE TABLE IF NOT EXISTS bookmark_snippets (
     bookmark_id INTEGER NOT NULL,
     snippet_id INTEGER NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(bookmark_id, snippet_id),
     FOREIGN KEY(bookmark_id) REFERENCES bookmarks(id) ON DELETE CASCADE,
     FOREIGN KEY(snippet_id) REFERENCES snippets(id) ON DELETE CASCADE
@@ -192,7 +193,9 @@ bool SnippetStore::init(const std::string& db_path) {
     close();
     last_error_.clear();
 
-    const std::filesystem::path path(db_path);
+    // На Windows db_path приходит в UTF-8 (так его ожидает SQLite), а
+    // std::filesystem::path из обычной строки трактовал бы байты как ANSI.
+    const std::filesystem::path path = std::filesystem::u8path(db_path);
     if (path.has_parent_path()) {
         std::error_code ec;
         std::filesystem::create_directories(path.parent_path(), ec);
@@ -226,40 +229,107 @@ bool SnippetStore::init(const std::string& db_path) {
         close();
         return false;
     }
-    if (!exec(kSchema)) {
-        close();
-        return false;
-    }
 
-    // Миграция старых БД: колонка position (ручной порядок сниппетов).
-    bool has_position = false;
-    {
-        Stmt info(db_, "PRAGMA table_info(snippets);");
-        if (info) {
-            while (info.step() == SQLITE_ROW) {
-                if (text(info.s, 1) == "position") {
-                    has_position = true;
-                }
-            }
-        }
-    }
-    if (!has_position && !exec("ALTER TABLE snippets ADD COLUMN position INTEGER DEFAULT 0;")) {
-        close();
-        return false;
-    }
-
-    // Если закладок ещё нет (новая БД) — создаём закладку по умолчанию.
-    int bookmark_count = 0;
-    {
-        Stmt count(db_, "SELECT COUNT(*) FROM bookmarks;");
-        if (!count || count.step() != SQLITE_ROW) {
-            sqlError("Не удалось прочитать закладки");
-            close();
+    // Схема и миграции выполняются одной транзакцией: при ошибке БД остаётся
+    // в исходном состоянии, а не с половиной новых таблиц или колонок.
+    const bool ready = runInTransaction([&]() -> bool {
+        if (!exec(kSchema)) {
             return false;
         }
-        bookmark_count = sqlite3_column_int(count.s, 0);
-    }
-    if (bookmark_count == 0 && !exec("INSERT INTO bookmarks(name, position) VALUES ('Общие', 0);")) {
+
+        // Старые БД хранили position только у сниппета. Переносим порядок
+        // в связи закладка–сниппет, чтобы он был независимым в каждой закладке.
+        bool has_bookmark_position = false;
+        {
+            Stmt info(db_, "PRAGMA table_info(bookmark_snippets);");
+            if (!info) {
+                return sqlError("Не удалось прочитать схему закладок");
+            }
+            int rc = SQLITE_ROW;
+            while ((rc = info.step()) == SQLITE_ROW) {
+                if (text(info.s, 1) == "position") {
+                    has_bookmark_position = true;
+                }
+            }
+            if (rc != SQLITE_DONE) {
+                return sqlError("Не удалось прочитать схему закладок");
+            }
+        }
+        if (!has_bookmark_position) {
+            if (!exec("ALTER TABLE bookmark_snippets "
+                      "ADD COLUMN position INTEGER NOT NULL DEFAULT 0;")) {
+                return false;
+            }
+            if (!exec(R"SQL(
+                WITH ordered AS (
+                    SELECT bs.bookmark_id, bs.snippet_id,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY bs.bookmark_id
+                               ORDER BY s.position ASC, s.use_count DESC,
+                                        s.last_used DESC, s.id DESC
+                           ) - 1 AS new_position
+                    FROM bookmark_snippets AS bs
+                    JOIN snippets AS s ON s.id = bs.snippet_id
+                )
+                UPDATE bookmark_snippets
+                SET position = (
+                    SELECT o.new_position FROM ordered AS o
+                    WHERE o.bookmark_id = bookmark_snippets.bookmark_id
+                      AND o.snippet_id = bookmark_snippets.snippet_id
+                );
+            )SQL")) {
+                return false;
+            }
+        }
+
+        // Старая общая колонка остаётся для порядка getAll/экспорта. Новые
+        // установки получают её сразу из kSchema.
+        bool has_snippet_position = false;
+        {
+            Stmt info(db_, "PRAGMA table_info(snippets);");
+            if (!info) {
+                return sqlError("Не удалось прочитать схему сниппетов");
+            }
+            int rc = SQLITE_ROW;
+            while ((rc = info.step()) == SQLITE_ROW) {
+                if (text(info.s, 1) == "position") {
+                    has_snippet_position = true;
+                }
+            }
+            if (rc != SQLITE_DONE) {
+                return sqlError("Не удалось прочитать схему сниппетов");
+            }
+        }
+        if (!has_snippet_position &&
+            !exec("ALTER TABLE snippets ADD COLUMN position INTEGER DEFAULT 0;")) {
+            return false;
+        }
+
+        // В старых БД уникального индекса не было: сначала убираем дубликаты
+        // связей, иначе CREATE UNIQUE INDEX не даст открыть такую БД.
+        if (!exec("DELETE FROM snippet_tags WHERE rowid NOT IN "
+                  "(SELECT MIN(rowid) FROM snippet_tags GROUP BY snippet_id, tag_id);") ||
+            !exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_snippet_tags_pair "
+                  "ON snippet_tags(snippet_id, tag_id);")) {
+            return false;
+        }
+
+        // Если закладок ещё нет (новая БД) — создаём закладку по умолчанию.
+        int bookmark_count = 0;
+        {
+            Stmt count(db_, "SELECT COUNT(*) FROM bookmarks;");
+            if (!count || count.step() != SQLITE_ROW) {
+                return sqlError("Не удалось прочитать закладки");
+            }
+            bookmark_count = sqlite3_column_int(count.s, 0);
+        }
+        if (bookmark_count == 0 &&
+            !exec("INSERT INTO bookmarks(name, position) VALUES ('Общие', 0);")) {
+            return false;
+        }
+        return true;
+    });
+    if (!ready) {
         close();
         return false;
     }
@@ -268,12 +338,13 @@ bool SnippetStore::init(const std::string& db_path) {
 
 void SnippetStore::close() {
     if (db_ != nullptr) {
-        const int rc = sqlite3_close(db_);
-        if (rc != SQLITE_OK && last_error_.empty()) {
-            last_error_ = std::string("Не удалось закрыть БД: ") + sqlite3_errmsg(db_);
-        }
+        // close_v2 откладывает освобождение соединения до финализации
+        // statement'ов, поэтому не теряет соединение при SQLITE_BUSY.
+        sqlite3_close_v2(db_);
         db_ = nullptr;
     }
+    transaction_depth_ = 0;
+    transaction_aborted_ = false;
 }
 
 bool SnippetStore::exec(const char* sql) {
@@ -293,9 +364,81 @@ bool SnippetStore::sqlError(const char* what) {
 }
 
 void SnippetStore::rollbackQuietly() {
-    if (db_ != nullptr) {
-        sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
+    if (db_ == nullptr) {
+        transaction_depth_ = 0;
+        transaction_aborted_ = false;
+        return;
     }
+    if (transaction_depth_ > 1) {
+        // Вложенная операция не вправе откатывать всю внешнюю транзакцию.
+        // Помечаем её прерванной: внешний вызов сам выполнит ROLLBACK.
+        --transaction_depth_;
+        transaction_aborted_ = true;
+        return;
+    }
+    sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
+    transaction_depth_ = 0;
+    transaction_aborted_ = false;
+}
+
+bool SnippetStore::beginWrite() {
+    if (db_ == nullptr) {
+        last_error_ = "Хранилище не инициализировано";
+        return false;
+    }
+    if (transaction_depth_ > 0 && transaction_aborted_) {
+        last_error_ = "Транзакция уже отменена из-за предыдущей ошибки";
+        return false;
+    }
+    if (transaction_depth_ == 0 && !exec("BEGIN IMMEDIATE;")) {
+        return false;
+    }
+    ++transaction_depth_;
+    return true;
+}
+
+bool SnippetStore::commitWrite() {
+    if (db_ == nullptr || transaction_depth_ <= 0) {
+        last_error_ = "Нет активной транзакции";
+        return false;
+    }
+    if (transaction_aborted_) {
+        last_error_ = "Транзакция отменена из-за предыдущей ошибки";
+        if (transaction_depth_ > 1) {
+            --transaction_depth_;
+        } else {
+            rollbackQuietly();
+        }
+        return false;
+    }
+    --transaction_depth_;
+    if (transaction_depth_ > 0) {
+        return true;
+    }
+    if (!exec("COMMIT;")) {
+        rollbackQuietly();
+        return false;
+    }
+    return true;
+}
+
+bool SnippetStore::runInTransaction(const std::function<bool()>& work) {
+    last_error_.clear();
+    if (!beginWrite()) {
+        return false;
+    }
+    bool ok = false;
+    try {
+        ok = work();
+    } catch (...) {
+        rollbackQuietly();
+        throw;
+    }
+    if (!ok) {
+        rollbackQuietly();
+        return false;
+    }
+    return commitWrite();
 }
 
 bool SnippetStore::saveTags(int snippet_id, const std::vector<std::string>& tags) {
@@ -332,7 +475,7 @@ int SnippetStore::add(const std::string& title, const std::string& body,
         last_error_ = "Название и тело команды не могут быть пустыми";
         return -1;
     }
-    if (!exec("BEGIN IMMEDIATE;")) {
+    if (!beginWrite()) {
         return -1;
     }
 
@@ -363,14 +506,17 @@ int SnippetStore::add(const std::string& title, const std::string& body,
     // Привязка к закладке (если задана) — в той же транзакции.
     bool linked = true;
     if (bookmark_id > 0) {
-        Stmt link(db_, "INSERT OR IGNORE INTO bookmark_snippets(bookmark_id, snippet_id) VALUES (?, ?);");
-        link.bind(1, static_cast<sqlite3_int64>(bookmark_id)).bind(2, id);
+        Stmt link(db_, "INSERT INTO bookmark_snippets(bookmark_id, snippet_id, position) "
+                       "VALUES (?, ?, COALESCE((SELECT MAX(position) + 1 FROM bookmark_snippets "
+                       "WHERE bookmark_id = ?), 0));");
+        link.bind(1, static_cast<sqlite3_int64>(bookmark_id)).bind(2, id)
+            .bind(3, static_cast<sqlite3_int64>(bookmark_id));
         if (!link || !link.ok || link.step() != SQLITE_DONE) {
             sqlError("Не удалось привязать сниппет к закладке");
             linked = false;
         }
     }
-    if (!linked || !exec("COMMIT;")) {
+    if (!linked || !commitWrite()) {
         rollbackQuietly();
         return -1;
     }
@@ -388,7 +534,7 @@ bool SnippetStore::update(int id, const std::string& title, const std::string& b
         last_error_ = "Название и тело команды не могут быть пустыми";
         return false;
     }
-    if (!exec("BEGIN IMMEDIATE;")) {
+    if (!beginWrite()) {
         return false;
     }
 
@@ -412,7 +558,7 @@ bool SnippetStore::update(int id, const std::string& title, const std::string& b
     if (ok) {
         // Удаляем теги-сироты и фиксируем транзакцию.
         ok = exec("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM snippet_tags);") &&
-             exec("COMMIT;");
+             commitWrite();
     }
     if (!ok) {
         rollbackQuietly();
@@ -426,7 +572,7 @@ bool SnippetStore::remove(int id) {
         last_error_ = "Хранилище не инициализировано";
         return false;
     }
-    if (!exec("BEGIN IMMEDIATE;")) {
+    if (!beginWrite()) {
         return false;
     }
 
@@ -446,7 +592,7 @@ bool SnippetStore::remove(int id) {
 
     if (ok) {
         ok = exec("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM snippet_tags);") &&
-             exec("COMMIT;");
+             commitWrite();
     }
     if (!ok) {
         rollbackQuietly();
@@ -589,34 +735,84 @@ bool SnippetStore::reorderBookmark(int bookmark_id, const std::vector<int>& snip
         last_error_ = "Хранилище не инициализировано";
         return false;
     }
-    if (!exec("BEGIN IMMEDIATE;")) {
+    if (!beginWrite()) {
         return false;
     }
 
     bool ok = true;
     {
-        // Позицию меняем только у сниппетов, реально входящих в эту закладку.
-        Stmt up(db_, "UPDATE snippets SET position = ? WHERE id = ? AND EXISTS "
-                     "(SELECT 1 FROM bookmark_snippets WHERE bookmark_id = ? AND snippet_id = ?);");
-        for (std::size_t i = 0; i < snippet_ids.size(); ++i) {
-            up.reset()
-                .bind(1, static_cast<sqlite3_int64>(i))
-                .bind(2, static_cast<sqlite3_int64>(snippet_ids[i]))
-                .bind(3, static_cast<sqlite3_int64>(bookmark_id))
-                .bind(4, static_cast<sqlite3_int64>(snippet_ids[i]));
-            if (!up || !up.ok || up.step() != SQLITE_DONE || sqlite3_changes(db_) != 1) {
-                if (last_error_.empty()) {
-                    last_error_ = "Не удалось сохранить порядок сниппетов";
-                }
+        Stmt exists(db_, "SELECT 1 FROM bookmarks WHERE id = ?;");
+        exists.bind(1, static_cast<sqlite3_int64>(bookmark_id));
+        if (!exists || !exists.ok) {
+            sqlError("Не удалось проверить закладку");
+            ok = false;
+        } else {
+            const int rc = exists.step();
+            if (rc == SQLITE_DONE) {
+                last_error_ = "Закладка не найдена";
                 ok = false;
-                break;
+            } else if (rc != SQLITE_ROW) {
+                sqlError("Не удалось проверить закладку");
+                ok = false;
+            }
+        }
+
+        std::vector<int> actual;
+        if (ok) {
+            Stmt current(db_, "SELECT snippet_id FROM bookmark_snippets "
+                              "WHERE bookmark_id = ? ORDER BY snippet_id;");
+            current.bind(1, static_cast<sqlite3_int64>(bookmark_id));
+            int rc = SQLITE_ROW;
+            if (!current || !current.ok) {
+                sqlError("Не удалось прочитать состав закладки");
+                ok = false;
+            } else {
+                while ((rc = current.step()) == SQLITE_ROW) {
+                    actual.push_back(sqlite3_column_int(current.s, 0));
+                }
+                if (rc != SQLITE_DONE) {
+                    sqlError("Не удалось прочитать состав закладки");
+                    ok = false;
+                }
+            }
+        }
+        if (ok) {
+            // Полный список без пропусков и повторов — иначе часть сниппетов
+            // получила бы одинаковые позиции и порядок стал бы неоднозначным.
+            std::vector<int> requested = snippet_ids;
+            std::sort(requested.begin(), requested.end());
+            if (requested != actual) {
+                last_error_ = "Порядок должен содержать все сниппеты закладки без повторов";
+                ok = false;
+            }
+        }
+
+        if (ok) {
+            Stmt up(db_, "UPDATE bookmark_snippets SET position = ? "
+                         "WHERE bookmark_id = ? AND snippet_id = ?;");
+            if (!up || !up.ok) {
+                sqlError("Не удалось подготовить сохранение порядка");
+                ok = false;
+            }
+            for (std::size_t i = 0; ok && i < snippet_ids.size(); ++i) {
+                up.reset()
+                    .bind(1, static_cast<sqlite3_int64>(i))
+                    .bind(2, static_cast<sqlite3_int64>(bookmark_id))
+                    .bind(3, static_cast<sqlite3_int64>(snippet_ids[i]));
+                if (!up.ok || up.step() != SQLITE_DONE) {
+                    sqlError("Не удалось сохранить порядок сниппетов");
+                    ok = false;
+                }
             }
         }
     }
     if (ok) {
-        ok = exec("COMMIT;");
+        ok = commitWrite();
     }
     if (!ok) {
+        if (last_error_.empty()) {
+            last_error_ = "Не удалось сохранить порядок сниппетов";
+        }
         rollbackQuietly();
     }
     return ok;
@@ -628,7 +824,9 @@ bool SnippetStore::linkBookmark(int bookmark_id, int snippet_id) {
         last_error_ = "Хранилище не инициализировано";
         return false;
     }
-    Stmt st(db_, "INSERT OR IGNORE INTO bookmark_snippets(bookmark_id, snippet_id) VALUES (?, ?);");
+    Stmt st(db_, "INSERT OR IGNORE INTO bookmark_snippets(bookmark_id, snippet_id, position) "
+                 "VALUES (?1, ?2, COALESCE((SELECT MAX(position) + 1 FROM bookmark_snippets "
+                 "WHERE bookmark_id = ?1), 0));");
     st.bind(1, static_cast<sqlite3_int64>(bookmark_id))
         .bind(2, static_cast<sqlite3_int64>(snippet_id));
     if (!st || !st.ok || st.step() != SQLITE_DONE) {
@@ -693,7 +891,7 @@ int SnippetStore::addBookmark(const std::string& name) {
         last_error_ = "Название закладки не может быть пустым";
         return -1;
     }
-    if (!exec("BEGIN IMMEDIATE;")) {
+    if (!beginWrite()) {
         return -1;
     }
 
@@ -715,7 +913,7 @@ int SnippetStore::addBookmark(const std::string& name) {
             }
         }
     }
-    if (id <= 0 || id > std::numeric_limits<int>::max() || !exec("COMMIT;")) {
+    if (id <= 0 || id > std::numeric_limits<int>::max() || !commitWrite()) {
         if (last_error_.empty()) {
             last_error_ = "Не удалось добавить закладку";
         }
@@ -762,7 +960,7 @@ bool SnippetStore::removeBookmark(int id) {
         last_error_ = "Хранилище не инициализировано";
         return false;
     }
-    if (!exec("BEGIN IMMEDIATE;")) {
+    if (!beginWrite()) {
         return false;
     }
 
@@ -787,8 +985,13 @@ bool SnippetStore::removeBookmark(int id) {
             } else {
                 // Сначала переносим сниппеты в другую закладку, затем удаляем эту
                 // (каскад удалит её старые связи).
-                Stmt move(db_, "INSERT OR IGNORE INTO bookmark_snippets(bookmark_id, snippet_id) "
-                               "SELECT ?, snippet_id FROM bookmark_snippets WHERE bookmark_id = ?;");
+                // Переносим в конец целевой закладки, сохраняя порядок исходной.
+                Stmt move(db_, "INSERT OR IGNORE INTO bookmark_snippets(bookmark_id, snippet_id, position) "
+                               "SELECT ?1, snippet_id, "
+                               "COALESCE((SELECT MAX(position) + 1 FROM bookmark_snippets "
+                               "WHERE bookmark_id = ?1), 0) + ROW_NUMBER() OVER "
+                               "(ORDER BY position, snippet_id) - 1 "
+                               "FROM bookmark_snippets WHERE bookmark_id = ?2;");
                 Stmt del(db_, "DELETE FROM bookmarks WHERE id = ?;");
                 move.bind(1, sqlite3_column_int64(fallback.s, 0))
                     .bind(2, static_cast<sqlite3_int64>(id));
@@ -803,7 +1006,7 @@ bool SnippetStore::removeBookmark(int id) {
         }
     }
     if (ok) {
-        ok = exec("COMMIT;");
+        ok = commitWrite();
     }
     if (!ok) {
         rollbackQuietly();
@@ -835,7 +1038,10 @@ std::vector<Snippet> SnippetStore::query(const std::string& filter, int bookmark
                    "WHERE (?1 = '' OR snip_contains(s.title, ?1) OR snip_contains(s.body, ?1)) "
                    "AND (?2 = 0 OR EXISTS (SELECT 1 FROM bookmark_snippets bs "
                    "WHERE bs.snippet_id = s.id AND bs.bookmark_id = ?2)) "
-                   "ORDER BY s.position ASC, s.use_count DESC, s.last_used DESC, s.id DESC;");
+                   "ORDER BY CASE WHEN ?2 = 0 THEN s.position ELSE "
+                   "(SELECT bs.position FROM bookmark_snippets bs "
+                   "WHERE bs.bookmark_id = ?2 AND bs.snippet_id = s.id) END ASC, "
+                   "s.use_count DESC, s.last_used DESC, s.id DESC;");
     Stmt tags(db_, "SELECT t.name FROM tags t JOIN snippet_tags st ON st.tag_id = t.id "
                    "WHERE st.snippet_id = ? ORDER BY t.name;");
     if (!rows || !tags) {

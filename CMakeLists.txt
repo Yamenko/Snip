@@ -42,8 +42,9 @@ add_library(imgui STATIC
     ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp
     ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp
     ${IMGUI_DIR}/backends/imgui_impl_glfw.cpp
-    ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp)
-target_include_directories(imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+    ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
+    ${IMGUI_DIR}/misc/cpp/imgui_stdlib.cpp)
+target_include_directories(imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends ${IMGUI_DIR}/misc/cpp)
 target_link_libraries(imgui PUBLIC glfw OpenGL::GL)
 
 # --- SQLite3 amalgamation: third_party/sqlite3 или FetchContent ---
@@ -62,7 +63,7 @@ if(UNIX AND NOT APPLE)
 endif()
 
 # --- Приложение и тест ---
-add_library(snip_core STATIC src/SnippetStore.cpp src/Transfer.cpp)
+add_library(snip_core STATIC src/SnippetStore.cpp src/Transfer.cpp src/FileSystem.cpp)
 target_include_directories(snip_core PUBLIC include)
 target_link_libraries(snip_core PUBLIC sqlite3)
 
