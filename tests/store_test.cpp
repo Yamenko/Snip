@@ -211,6 +211,8 @@ int main() {
         CHECK(moved_parent != nullptr && moved_parent->children.size() == 2 &&
               moved_parent->children[0].geometry.y == 5 && moved_parent->children[1].geometry.y == 1);
         CHECK(!store.setBrickGeometryBatch({{child1, {0, 0, 1, 1}}}));
+        CHECK(store.growBrickToFitChildren(parent)); // размер уже достаточен
+        CHECK(!store.growBrickToFitChildren(999999));
 
         // --- Корзина книги и восстановление ----------------------------------
         CHECK(store.trashBrick(parent));
