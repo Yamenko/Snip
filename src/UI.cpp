@@ -384,6 +384,8 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
                 s.dirty = true;
             } else {
                 s.selected_bricks.clear();
+                s.resizing_brick = false;
+                s.resize_brick_id = 0;
                 s.selected_bricks.insert(brick.id);
                 s.select_drag.press(brick.id, ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y);
                 s.press.cancel();
@@ -395,6 +397,8 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
         } else {
             if (s.selected_bricks.count(brick.id) == 0) {
                 s.selected_bricks.clear();
+                s.resizing_brick = false;
+                s.resize_brick_id = 0;
             }
             s.press.press(brick.id, ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y,
                           ImGui::GetTime());
@@ -648,6 +652,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             s.active_bookmark = b.id;
             s.trash_selected = false;
             s.selected_bricks.clear();
+                s.resizing_brick = false;
+                s.resize_brick_id = 0;
             s.dirty = true;
         }
         ImGui::PopStyleColor(3);
@@ -672,6 +678,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         if (ImGui::Button(label.c_str()) && !s.trash_selected) {
             s.trash_selected = true;
             s.selected_bricks.clear();
+                s.resizing_brick = false;
+                s.resize_brick_id = 0;
             s.dirty = true;
         }
         ImGui::PopStyleColor();
@@ -1319,6 +1327,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                         s.active_bookmark = new_id; // сразу переключаемся на новую закладку
                         s.trash_selected = false;
                         s.selected_bricks.clear();
+                s.resizing_brick = false;
+                s.resize_brick_id = 0;
                         s.dirty = true;
                         store.addLog("bookmark", "Создана закладка «" + name + "» (#" +
                                                      std::to_string(new_id) + ")");
@@ -1498,6 +1508,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 s.press.cancel();
                 s.select_drag.cancel();
                 s.selected_bricks.clear();
+                s.resizing_brick = false;
+                s.resize_brick_id = 0;
                 store.setSetting("view_mode", s.view_mode);
                 store.addLog("settings", "Режим отображения: вертикальный");
                 s.dirty = true;
@@ -1508,6 +1520,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 s.press.cancel();
                 s.select_drag.cancel();
                 s.selected_bricks.clear();
+                s.resizing_brick = false;
+                s.resize_brick_id = 0;
                 store.setSetting("view_mode", s.view_mode);
                 store.addLog("settings", "Режим отображения: свободный холст");
                 s.dirty = true;
@@ -1521,6 +1535,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 s.press.cancel();
                 s.select_drag.cancel();
                 s.selected_bricks.clear();
+                s.resizing_brick = false;
+                s.resize_brick_id = 0;
                 store.setSetting("interaction_mode", s.interaction_mode);
                 store.addLog("settings", "Режим управления: копирование кликом");
             }
@@ -1530,6 +1546,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 s.press.cancel();
                 s.select_drag.cancel();
                 s.selected_bricks.clear();
+                s.resizing_brick = false;
+                s.resize_brick_id = 0;
                 store.setSetting("interaction_mode", s.interaction_mode);
                 store.addLog("settings", "Режим управления: выделение первым кликом");
             }
