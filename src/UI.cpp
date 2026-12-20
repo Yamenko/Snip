@@ -79,6 +79,8 @@ struct State {
     bool appearance_loaded = false;
     bool appearance_dirty = false;
     bool settings_open = false;
+    bool view_loaded = false;
+    std::string view_mode = "vertical";
     appearance::Settings look;
 
     bool logs_open = false;
@@ -276,6 +278,118 @@ void copyBrickToClipboard(SnippetStore& store, const Brick& root) {
     }
 }
 
+void drawBrickContextMenu(SnippetStore& store, State& s, const Brick& brick, const Snippet* snippet) {
+    if (!ImGui::BeginPopupContextItem("##context")) {
+        return;
+    }
+    if (ImGui::MenuItem("Свойства…")) {
+        openBrickProps(s, brick);
+    }
+    if (snippet != nullptr) {
+        if (ImGui::MenuItem("Редактировать")) {
+            openEditForm(s, *snippet);
+        }
+        if (ImGui::MenuItem("Удалить")) {
+            s.delete_id = snippet->id;
+            s.delete_title = snippet->title;
+            s.delete_open = true;
+        }
+    } else if (ImGui::MenuItem("Удалить кирпич")) {
+        if (store.trashBrick(brick.id)) {
+            store.addLog("delete", "Кирпич #" + std::to_string(brick.id) + " перемещён в корзину");
+        } else {
+            store.addLog("delete", "Не удалось удалить кирпич: " + store.lastError(), true);
+        }
+        s.dirty = true;
+    }
+    ImGui::EndPopup();
+}
+
+bool showBrickTooltip(State& s, const Brick& brick, const Snippet* snippet) {
+    if (brick.style.comment.empty()) {
+        s.hovered_brick_id = 0;
+        if (snippet != nullptr) {
+            ImGui::SetTooltip("%s", snippet->body.c_str());
+        }
+        return false;
+    }
+    if (s.hovered_brick_id != brick.id) {
+        s.hovered_brick_id = brick.id;
+        s.hover_started = static_cast<float>(ImGui::GetTime());
+    } else if (static_cast<float>(ImGui::GetTime()) - s.hover_started >= 0.5f) {
+        ImGui::BeginTooltip();
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+        ImGui::TextUnformatted(brick.style.comment.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+    return true;
+}
+
+void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Brick& root,
+                   ImVec2 origin, float cell) {
+    const Snippet* snippet = brick.snippet.has_value() ? &*brick.snippet : nullptr;
+    const ImVec2 pos(origin.x + brick.geometry.x * cell, origin.y + brick.geometry.y * cell);
+    const ImVec2 size(brick.geometry.width * cell, brick.geometry.height * cell);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    ImGui::PushID(brick.id);
+    ImGui::SetCursorScreenPos(pos);
+    if (ImGui::InvisibleButton("##brick", size)) {
+        copyBrickToClipboard(store, root);
+        s.dirty = true;
+    }
+    const bool hovered = ImGui::IsItemHovered();
+    drawBrickContextMenu(store, s, brick, snippet);
+
+    const bool colored = brick.style.color != 0;
+    const std::array<float, 3> rgb = colorToRgb(brick.style.color);
+    const ImVec4 custom_bg(rgb[0], rgb[1], rgb[2], 1.0f);
+    const ImVec4 text_color = colored ? contrastText(brick.style.color)
+                                      : ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    const float rounding = static_cast<float>(brick.style.corner_radius);
+    const ImU32 fill = colored
+                           ? ImGui::GetColorU32(appearance::mix(custom_bg, text_color, hovered ? 0.08f : 0.0f))
+                           : ImGui::GetColorU32(appearance::mix(
+                                 ImGui::GetStyleColorVec4(ImGuiCol_WindowBg), text_color, hovered ? 0.16f : 0.07f));
+    const ImU32 border = ImGui::GetColorU32(appearance::mix(custom_bg, text_color, hovered ? 0.55f : 0.30f));
+    draw->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), fill, rounding);
+    draw->AddRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), border, rounding);
+
+    const float pad = 6.0f * cell / kBrickCell;
+    draw->PushClipRect(ImVec2(pos.x + pad, pos.y + pad),
+                       ImVec2(pos.x + size.x - pad, pos.y + size.y - pad), true);
+    if (snippet != nullptr) {
+        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                      ImVec2(pos.x + pad, pos.y + pad), ImGui::GetColorU32(text_color),
+                      snippet->title.c_str(), nullptr, std::max(1.0f, size.x - 2 * pad));
+        if (snippet->title != snippet->body) {
+            draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                          ImVec2(pos.x + pad, pos.y + pad + ImGui::GetTextLineHeight()),
+                          ImGui::GetColorU32(appearance::mix(text_color, custom_bg, 0.25f)),
+                          snippet->body.c_str(), nullptr, std::max(1.0f, size.x - 2 * pad));
+        }
+    } else {
+        draw->AddText(ImVec2(pos.x + pad, pos.y + pad), ImGui::GetColorU32(text_color), "Пустой кирпич");
+    }
+    draw->PopClipRect();
+    if (hovered) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        showBrickTooltip(s, brick, snippet);
+    }
+
+    if (!brick.children.empty()) {
+        const ImVec2 inner(pos.x + kBrickPadding * cell, pos.y + kBrickPadding * cell);
+        const ImVec2 inner_end(pos.x + (brick.geometry.width - kBrickPadding) * cell,
+                               pos.y + (brick.geometry.height - kBrickPadding) * cell);
+        draw->PushClipRect(inner, inner_end, true);
+        for (const Brick& child : brick.children) {
+            drawFreeBrick(s, store, child, root, inner, cell);
+        }
+        draw->PopClipRect();
+    }
+    ImGui::PopID();
+}
+
 } // namespace
 
 Ui::Ui() : state_(std::make_unique<ui_detail::State>()) {}
@@ -304,6 +418,13 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         s.look = appearance::load(store);
         appearance::apply(s.look);
         s.appearance_loaded = true;
+    }
+    if (!s.view_loaded) {
+        s.view_mode = store.getSetting("view_mode", "vertical");
+        if (s.view_mode != "vertical" && s.view_mode != "free") {
+            s.view_mode = "vertical";
+        }
+        s.view_loaded = true;
     }
 
     const ImGuiStyle& style = ImGui::GetStyle();
@@ -496,6 +617,37 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         const std::array<float, 3> rgb = colorToRgb(active_it->color);
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(rgb[0], rgb[1], rgb[2], 1.0f));
     }
+    if (s.view_mode == "free") {
+        ImGui::BeginChild("##free_canvas",
+                          ImVec2(0.0f, std::max(1.0f, ImGui::GetContentRegionAvail().y - reserve)),
+                          false, ImGuiWindowFlags_HorizontalScrollbar);
+        if (s.list.empty()) {
+            ImGui::TextDisabled("%s", !s.search.empty()
+                                          ? "Ничего не найдено."
+                                          : "В этой закладке пока нет кирпичей.");
+        } else {
+            const float cell = kBrickCell * std::max(1.0f, style.FontScaleDpi);
+            ImVec2 max_extent(0.0f, 0.0f);
+            for (const ui_detail::BrickRow& row : s.list) {
+                if (row.depth == 0) {
+                    max_extent.x = std::max(max_extent.x,
+                        (row.brick.geometry.x + row.brick.geometry.width) * cell);
+                    max_extent.y = std::max(max_extent.y,
+                        (row.brick.geometry.y + row.brick.geometry.height) * cell);
+                }
+            }
+            const ImVec2 view = ImGui::GetContentRegionAvail();
+            const ImVec2 origin = ImGui::GetCursorScreenPos();
+            ImGui::Dummy(ImVec2(std::max(view.x, max_extent.x + cell),
+                                std::max(view.y, max_extent.y + cell)));
+            for (const ui_detail::BrickRow& row : s.list) {
+                if (row.depth == 0) {
+                    drawFreeBrick(s, store, row.brick, row.root, origin, cell);
+                }
+            }
+        }
+        ImGui::EndChild();
+    } else {
     ImGui::BeginChild("##list", ImVec2(0.0f, std::max(1.0f, ImGui::GetContentRegionAvail().y - reserve)));
     if (s.list.empty()) {
         ImGui::TextDisabled("%s", !s.search.empty()
@@ -538,30 +690,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             s.dirty = true;
         }
 
-        // Правый клик — свойства, редактирование/удаление.
-        if (ImGui::BeginPopupContextItem("##context")) {
-            if (ImGui::MenuItem("Свойства…")) {
-                openBrickProps(s, brick);
-            }
-            if (snippet != nullptr) {
-                if (ImGui::MenuItem("Редактировать")) {
-                    openEditForm(s, *snippet);
-                }
-                if (ImGui::MenuItem("Удалить")) {
-                    s.delete_id = snippet->id;
-                    s.delete_title = snippet->title;
-                    s.delete_open = true;
-                }
-            } else if (ImGui::MenuItem("Удалить кирпич")) {
-                if (store.trashBrick(brick.id)) {
-                    store.addLog("delete", "Кирпич #" + std::to_string(brick.id) + " перемещён в корзину");
-                } else {
-                    store.addLog("delete", "Не удалось удалить кирпич: " + store.lastError(), true);
-                }
-                s.dirty = true;
-            }
-            ImGui::EndPopup();
-        }
+        drawBrickContextMenu(store, s, brick, snippet);
 
         // Drag-and-drop: источник и цель — блок; линия показывает, куда упадёт.
         float indicator_y = -1.0f;
@@ -659,21 +788,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
 
         if (hovered) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            if (!brick.style.comment.empty()) {
+            if (showBrickTooltip(s, brick, snippet)) {
                 hovered_comment_id = brick.id;
-                if (s.hovered_brick_id != brick.id) {
-                    s.hovered_brick_id = brick.id;
-                    s.hover_started = static_cast<float>(ImGui::GetTime());
-                } else if (static_cast<float>(ImGui::GetTime()) - s.hover_started >= 0.5f) {
-                    ImGui::BeginTooltip();
-                    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
-                    ImGui::TextUnformatted(brick.style.comment.c_str());
-                    ImGui::PopTextWrapPos();
-                    ImGui::EndTooltip();
-                }
-            } else if (snippet != nullptr) {
-                s.hovered_brick_id = 0;
-                ImGui::SetTooltip("%s", snippet->body.c_str());
             }
         }
         ImGui::PopID();
@@ -685,6 +801,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         s.hovered_brick_id = 0;
     }
     ImGui::EndChild();
+    }
     if (bookmark_colored) {
         ImGui::PopStyleColor();
     }
@@ -964,6 +1081,23 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             if (escapePressed()) {
                 open = false;
             }
+            ImGui::TextUnformatted("Отображение");
+            ImGui::Separator();
+            const bool free_mode = s.view_mode == "free";
+            if (ImGui::RadioButton("Вертикальный список", !free_mode) && free_mode) {
+                s.view_mode = "vertical";
+                store.setSetting("view_mode", s.view_mode);
+                store.addLog("settings", "Режим отображения: вертикальный");
+                s.dirty = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Свободный холст", free_mode) && !free_mode) {
+                s.view_mode = "free";
+                store.setSetting("view_mode", s.view_mode);
+                store.addLog("settings", "Режим отображения: свободный холст");
+                s.dirty = true;
+            }
+            ImGui::Spacing();
             ImGui::TextUnformatted("Внешний вид");
             ImGui::Separator();
             bool changed = false;
