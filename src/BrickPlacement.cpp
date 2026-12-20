@@ -57,3 +57,69 @@ int findDropParent(const std::vector<Brick>& roots, int dragged_id, int cell_x, 
     }
     return 0;
 }
+
+namespace {
+
+const Brick* findBrick(const std::vector<Brick>& roots, int id) {
+    for (const Brick& brick : roots) {
+        if (brick.id == id) {
+            return &brick;
+        }
+        if (const Brick* found = findBrick(brick.children, id); found != nullptr) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+bool findInnerOrigin(const std::vector<Brick>& roots, int id, int origin_x, int origin_y,
+                     int& out_x, int& out_y) {
+    for (const Brick& brick : roots) {
+        const int x = origin_x + brick.geometry.x;
+        const int y = origin_y + brick.geometry.y;
+        if (brick.id == id) {
+            out_x = x + kBrickPadding;
+            out_y = y + kBrickPadding;
+            return true;
+        }
+        if (findInnerOrigin(brick.children, id, x + kBrickPadding, y + kBrickPadding, out_x, out_y)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+BrickDropPlan planBrickDrop(const std::vector<Brick>& roots, int dragged_id,
+                            int pointer_cell_x, int pointer_cell_y) {
+    BrickDropPlan plan;
+    const Brick* dragged = findBrick(roots, dragged_id);
+    if (dragged == nullptr) {
+        return plan;
+    }
+    plan.parent_id = findDropParent(roots, dragged_id, pointer_cell_x, pointer_cell_y);
+    plan.geometry.width = dragged->geometry.width;
+    plan.geometry.height = dragged->geometry.height;
+    if (plan.parent_id == 0) {
+        plan.geometry.x = std::max(0, pointer_cell_x);
+        plan.geometry.y = std::max(0, pointer_cell_y);
+        plan.valid = true;
+        return plan;
+    }
+    const Brick* parent = findBrick(roots, plan.parent_id);
+    int origin_x = 0;
+    int origin_y = 0;
+    if (parent == nullptr || !findInnerOrigin(roots, plan.parent_id, 0, 0, origin_x, origin_y)) {
+        return plan;
+    }
+    const int inner_w = parent->geometry.width - 2 * kBrickPadding;
+    const int inner_h = parent->geometry.height - 2 * kBrickPadding;
+    if (dragged->geometry.width > inner_w || dragged->geometry.height > inner_h) {
+        return plan;
+    }
+    plan.geometry.x = std::clamp(pointer_cell_x - origin_x, 0, inner_w - plan.geometry.width);
+    plan.geometry.y = std::clamp(pointer_cell_y - origin_y, 0, inner_h - plan.geometry.height);
+    plan.valid = true;
+    return plan;
+}

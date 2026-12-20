@@ -79,6 +79,23 @@ int main() {
     CHECK(findDropParent(roots, 3, 60, 60) == 0); // пустой холст
     CHECK(findDropParent(roots, 1, 10, 3) == 0); // нельзя вложить в своё поддерево
 
+    Brick target;
+    target.id = 10;
+    target.geometry = {10, 10, 20, 12};
+    Brick moving;
+    moving.id = 20;
+    moving.geometry = {0, 0, 8, 4};
+    const std::vector<Brick> plan_roots{target, moving};
+    BrickDropPlan plan = planBrickDrop(plan_roots, 20, 14, 13);
+    CHECK(plan.valid && plan.parent_id == 10);
+    CHECK(plan.geometry.x == 3 && plan.geometry.y == 2);
+    CHECK(plan.geometry.width == 8 && plan.geometry.height == 4);
+    plan = planBrickDrop(plan_roots, 20, 25, 20);
+    CHECK(plan.valid && plan.geometry.x == 10 && plan.geometry.y == 6);
+    plan = planBrickDrop(plan_roots, 20, 1, 2);
+    CHECK(plan.valid && plan.parent_id == 0 && plan.geometry.x == 1 && plan.geometry.y == 2);
+    CHECK(!planBrickDrop(plan_roots, 999, 1, 2).valid);
+
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);
         return 0;

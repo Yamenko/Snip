@@ -64,3 +64,14 @@ BrickGeometry snapBrickInside(float local_x, float local_y, float cell,
 // Самый глубокий кирпич под точкой (в клетках) или 0 для корня холста.
 // Перетаскиваемый кирпич и его потомки целью не считаются.
 int findDropParent(const std::vector<Brick>& roots, int dragged_id, int cell_x, int cell_y);
+
+struct BrickDropPlan {
+    int parent_id = 0;
+    BrickGeometry geometry;
+    bool valid = false;
+};
+
+// План drop: куда вложить и с какими клеточными координатами (левый верхний угол
+// кирпича ставится в точку курсора).
+BrickDropPlan planBrickDrop(const std::vector<Brick>& roots, int dragged_id,
+                            int pointer_cell_x, int pointer_cell_y);
