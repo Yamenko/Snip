@@ -238,3 +238,61 @@ bool pushOverlaps(std::vector<BrickGeometry>& siblings, const BrickGeometry& mov
     siblings = std::move(result);
     return true;
 }
+
+std::optional<BrickDropLayout> planDropWithPush(const std::vector<Brick>& roots,
+                                                int dragged_id, const BrickDropPlan& plan) {
+    if (!plan.valid) {
+        return std::nullopt;
+    }
+    std::vector<const Brick*> siblings;
+    std::vector<int> ids;
+    int bounds_width = 0;
+    int bounds_height = 0;
+    if (plan.parent_id == 0) {
+        for (const Brick& root : roots) {
+            if (root.id != dragged_id) {
+                siblings.push_back(&root);
+                ids.push_back(root.id);
+            }
+        }
+        bounds_width = plan.geometry.x + plan.geometry.width;
+        bounds_height = plan.geometry.y + plan.geometry.height;
+        for (const Brick* sibling : siblings) {
+            bounds_width = std::max(bounds_width,
+                                    sibling->geometry.x + sibling->geometry.width + plan.geometry.width);
+            bounds_height = std::max(bounds_height,
+                                     sibling->geometry.y + sibling->geometry.height + plan.geometry.height);
+        }
+    } else {
+        const Brick* parent = findBrick(roots, plan.parent_id);
+        if (parent == nullptr) {
+            return std::nullopt;
+        }
+        for (const Brick& child : parent->children) {
+            if (child.id != dragged_id) {
+                siblings.push_back(&child);
+                ids.push_back(child.id);
+            }
+        }
+        bounds_width = parent->geometry.width - 2 * kBrickPadding;
+        bounds_height = parent->geometry.height - 2 * kBrickPadding;
+    }
+    std::vector<BrickGeometry> geometries;
+    geometries.reserve(siblings.size());
+    for (const Brick* sibling : siblings) {
+        geometries.push_back(sibling->geometry);
+    }
+    if (!pushOverlaps(geometries, plan.geometry, bounds_width, bounds_height)) {
+        return std::nullopt;
+    }
+    BrickDropLayout layout;
+    layout.parent_id = plan.parent_id;
+    layout.moving = plan.geometry;
+    for (std::size_t i = 0; i < geometries.size(); ++i) {
+        const BrickGeometry& before = siblings[i]->geometry;
+        if (geometries[i].x != before.x || geometries[i].y != before.y) {
+            layout.sibling_updates.push_back({ids[i], geometries[i]});
+        }
+    }
+    return layout;
+}

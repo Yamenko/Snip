@@ -728,9 +728,23 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                                 roots.push_back(row.root);
                             }
                         }
-                        const auto fitted = fitDropGeometry(roots, s.drag_brick_id, s.drag_plan);
-                        if (fitted.has_value() &&
-                            store.moveBrick(s.drag_brick_id, s.drag_plan.parent_id, *fitted)) {
+                        bool moved = false;
+                        if (const auto layout = planDropWithPush(roots, s.drag_brick_id, s.drag_plan);
+                            layout.has_value()) {
+                            moved = store.runInTransaction([&]() -> bool {
+                                if (!layout->sibling_updates.empty() &&
+                                    !store.setBrickGeometryBatch(layout->sibling_updates)) {
+                                    return false;
+                                }
+                                return store.moveBrick(s.drag_brick_id, layout->parent_id, layout->moving);
+                            });
+                        }
+                        if (!moved) {
+                            const auto fitted = fitDropGeometry(roots, s.drag_brick_id, s.drag_plan);
+                            moved = fitted.has_value() &&
+                                    store.moveBrick(s.drag_brick_id, s.drag_plan.parent_id, *fitted);
+                        }
+                        if (moved) {
                             store.addLog("reorder", "Кирпич #" + std::to_string(s.drag_brick_id) + " перемещён");
                         } else {
                             store.addLog("reorder", "Не удалось переместить кирпич: " + store.lastError(), true);

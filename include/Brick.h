@@ -92,3 +92,12 @@ std::optional<BrickGeometry> fitDropGeometry(const std::vector<Brick>& roots,
 // свободные клетки. При нехватке места возвращает false и не меняет siblings.
 bool pushOverlaps(std::vector<BrickGeometry>& siblings, const BrickGeometry& moving,
                   int bounds_width, int bounds_height);
+
+struct BrickDropLayout {
+    int parent_id = 0;
+    BrickGeometry moving;
+    std::vector<BrickGeometryUpdate> sibling_updates;
+};
+// Сдвигает пересекающихся соседей и возвращает изменения для атомарного сохранения.
+std::optional<BrickDropLayout> planDropWithPush(const std::vector<Brick>& roots,
+                                                int dragged_id, const BrickDropPlan& plan);

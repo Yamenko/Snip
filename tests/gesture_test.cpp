@@ -138,6 +138,12 @@ int main() {
     std::vector<BrickGeometry> no_space{{0, 0, 8, 4}, {8, 0, 8, 4}};
     CHECK(!pushOverlaps(no_space, {0, 0, 8, 4}, 16, 4));
     CHECK(no_space[0].x == 0 && no_space[0].y == 0);
+    const BrickDropPlan push_plan{0, {2, 2, 8, 4}, true};
+    const auto layout = planDropWithPush(fit_roots, 31, push_plan);
+    CHECK(layout.has_value() && layout->parent_id == 0);
+    CHECK(layout.has_value() && layout->sibling_updates.size() == 1);
+    CHECK(layout.has_value() && layout->sibling_updates[0].id == 30 &&
+          layout->sibling_updates[0].geometry.y == 6);
 
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);
