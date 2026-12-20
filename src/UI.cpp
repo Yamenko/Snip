@@ -14,19 +14,29 @@
 #include "imgui_stdlib.h"
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace ui_detail {
+struct BrickRow {
+    Brick brick;
+    Brick root;
+    int depth = 0;
+};
+
 struct State {
     std::string search;
     bool search_open = false;
     bool focus_search = false;
     bool dirty = true;                 // нужно перечитать список сниппетов
-    std::vector<Snippet> list;
+    std::vector<BrickRow> list;
 
     std::vector<Bookmark> bookmarks;
     bool bookmarks_dirty = true;
@@ -50,11 +60,21 @@ struct State {
     int bookmark_mode = 1;             // 1 — добавить, 2 — переименовать
     int bookmark_edit_id = 0;
     std::string bookmark_name;
+    std::array<float, 3> bookmark_color{};
     std::string bookmark_error;
 
     bool delete_bookmark_open = false;
     int delete_bookmark_id = 0;
     std::string delete_bookmark_name;
+
+    bool brick_props_open = false;
+    int brick_props_id = 0;
+    std::array<float, 3> brick_color{};
+    int brick_radius = 8;
+    std::string brick_comment;
+    std::string brick_error;
+    int hovered_brick_id = 0;
+    float hover_started = 0.0f;
 
     bool appearance_loaded = false;
     bool appearance_dirty = false;
@@ -103,12 +123,42 @@ void openEditForm(State& s, const Snippet& snippet) {
     s.edit_open = true;
 }
 
-void openBookmarkForm(State& s, int mode, int id, const std::string& name) {
+std::array<float, 3> colorToRgb(std::uint32_t color) {
+    return {static_cast<float>((color >> 16) & 0xFFu) / 255.0f,
+            static_cast<float>((color >> 8) & 0xFFu) / 255.0f,
+            static_cast<float>(color & 0xFFu) / 255.0f};
+}
+
+std::uint32_t rgbToColor(const std::array<float, 3>& rgb) {
+    const auto byte = [](float value) {
+        return static_cast<std::uint32_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
+    };
+    return (byte(rgb[0]) << 16) | (byte(rgb[1]) << 8) | byte(rgb[2]);
+}
+
+ImVec4 contrastText(std::uint32_t color) {
+    const std::array<float, 3> rgb = colorToRgb(color);
+    const float luminance = rgb[0] * 0.299f + rgb[1] * 0.587f + rgb[2] * 0.114f;
+    return luminance > 0.58f ? ImVec4(0.08f, 0.08f, 0.10f, 1.0f)
+                             : ImVec4(0.95f, 0.95f, 0.95f, 1.0f);
+}
+
+void openBookmarkForm(State& s, int mode, int id, const std::string& name, std::uint32_t color = 0) {
     s.bookmark_mode = mode;
     s.bookmark_edit_id = id;
     s.bookmark_name = name;
+    s.bookmark_color = colorToRgb(color);
     s.bookmark_error.clear();
     s.bookmark_form_open = true;
+}
+
+void openBrickProps(State& s, const Brick& brick) {
+    s.brick_props_id = brick.id;
+    s.brick_color = colorToRgb(brick.style.color);
+    s.brick_radius = brick.style.corner_radius;
+    s.brick_comment = brick.style.comment;
+    s.brick_error.clear();
+    s.brick_props_open = true;
 }
 
 // Открывает окно экспорта (mode=1) или импорта (mode=2) JSON. По умолчанию путь —
@@ -175,15 +225,54 @@ std::string snippetMeta(const Snippet& sn) {
     return meta;
 }
 
-// Копирование сниппета в буфер с записью события (или ошибки) в журнал.
-void copySnippetToClipboard(SnippetStore& store, const Snippet& snippet) {
-    ImGui::SetClipboardText(snippet.body.c_str());
-    if (store.incrementUse(snippet.id)) {
-        store.addLog("copy", "Скопировано в буфер: «" + snippet.title + "»");
+void appendGroupCommand(const Snippet& snippet, std::string& out, std::vector<int>& ids) {
+    if (!out.empty()) {
+        out.push_back(' ');
+    }
+    for (std::size_t i = 0; i < snippet.body.size(); ++i) {
+        const char c = snippet.body[i];
+        if (c == '\r' || c == '\n') {
+            if (c == '\r' && i + 1 < snippet.body.size() && snippet.body[i + 1] == '\n') {
+                ++i;
+            }
+            out.push_back(' ');
+        } else {
+            out.push_back(c);
+        }
+    }
+    ids.push_back(snippet.id);
+}
+
+void collectBrickCommands(const Brick& brick, std::string& out, std::vector<int>& ids) {
+    if (brick.snippet.has_value()) {
+        appendGroupCommand(*brick.snippet, out, ids);
+    }
+    for (const Brick& child : brick.children) {
+        collectBrickCommands(child, out, ids);
+    }
+}
+
+// Короткий клик всегда копирует корневой кирпич и всё его поддерево.
+void copyBrickToClipboard(SnippetStore& store, const Brick& root) {
+    std::string command;
+    std::vector<int> ids;
+    if (root.children.empty()) {
+        if (root.snippet.has_value()) {
+            command = root.snippet->body;
+            ids.push_back(root.snippet->id);
+        }
+    } else {
+        collectBrickCommands(root, command, ids);
+    }
+    if (command.empty() || ids.empty()) {
+        return;
+    }
+    ImGui::SetClipboardText(command.c_str());
+    if (store.incrementUse(ids)) {
+        store.addLog("copy", "Скопировано кирпичей/сниппетов: " + std::to_string(ids.size()));
     } else {
         const std::string error = store.lastError();
-        store.addLog("copy", "Команда скопирована, но не удалось обновить статистику «" +
-                                 snippet.title + "»: " + error, true);
+        store.addLog("copy", "Команда скопирована, но не удалось обновить статистику: " + error, true);
     }
 }
 
@@ -312,8 +401,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         }
         ImGui::PopStyleColor(3);
         if (ImGui::BeginPopupContextItem("##tabctx")) {
-            if (ImGui::MenuItem("Переименовать")) {
-                openBookmarkForm(s, 2, b.id, b.name);
+            if (ImGui::MenuItem("Свойства…")) {
+                openBookmarkForm(s, 2, b.id, b.name, b.color);
             }
             if (ImGui::MenuItem("Удалить")) {
                 s.delete_bookmark_id = b.id;
@@ -356,16 +445,57 @@ void Ui::draw(SnippetStore& store, bool& quit) {
 
     // Перечитываем список только когда он изменился (закладка, поиск, CRUD, копирование).
     if (s.dirty) {
-        s.list = store.getBookmarkSnippets(s.active_bookmark, s.search);
-        s.dirty = false;
-        const std::string error = store.lastError();
-        if (!error.empty()) {
-            store.addLog("list", "Ошибка чтения списка сниппетов: " + error, true);
+        const std::vector<Brick> tree = store.getBrickTree(s.active_bookmark);
+        if (!store.lastError().empty()) {
+            store.addLog("list", "Ошибка чтения списка кирпичей: " + store.lastError(), true);
+        } else {
+            std::unordered_set<int> matches;
+            if (!s.search.empty()) {
+                for (const Snippet& snippet : store.search(s.search)) {
+                    matches.insert(snippet.id);
+                }
+                if (!store.lastError().empty()) {
+                    store.addLog("list", "Ошибка поиска: " + store.lastError(), true);
+                }
+            }
+            auto visible = [&](auto&& self, const Brick& brick) -> bool {
+                if (s.search.empty() || (brick.snippet.has_value() && matches.count(brick.snippet_id) != 0)) {
+                    return true;
+                }
+                for (const Brick& child : brick.children) {
+                    if (self(self, child)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            auto flatten = [&](auto&& self, const Brick& root, const Brick& brick, int depth) -> void {
+                if (!visible(visible, brick)) {
+                    return;
+                }
+                s.list.push_back({brick, root, depth});
+                for (const Brick& child : brick.children) {
+                    self(self, root, child, depth + 1);
+                }
+            };
+            s.list.clear();
+            for (const Brick& root : tree) {
+                flatten(flatten, root, root, 0);
+            }
+            s.hovered_brick_id = 0;
         }
+        s.dirty = false;
     }
 
     // --- Список блоков активной закладки (снизу остаётся место под новую строку) ---
     const float reserve = ImGui::GetFrameHeight() + style.ItemSpacing.y;
+    const auto active_it = std::find_if(s.bookmarks.begin(), s.bookmarks.end(),
+                                        [&](const Bookmark& b) { return b.id == s.active_bookmark; });
+    const bool bookmark_colored = active_it != s.bookmarks.end() && active_it->color != 0;
+    if (bookmark_colored) {
+        const std::array<float, 3> rgb = colorToRgb(active_it->color);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(rgb[0], rgb[1], rgb[2], 1.0f));
+    }
     ImGui::BeginChild("##list", ImVec2(0.0f, std::max(1.0f, ImGui::GetContentRegionAvail().y - reserve)));
     if (s.list.empty()) {
         ImGui::TextDisabled("%s", !s.search.empty()
@@ -378,16 +508,25 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     const float line_h = ImGui::GetTextLineHeight();
     const float gap = style.ItemSpacing.y * 0.3f;
     const float spacing = style.ItemSpacing.x;
-    const ImU32 col_text = ImGui::GetColorU32(fg);
     const ImU32 col_dim = ImGui::GetColorU32(appearance::mix(fg, bg, 0.35f));
 
-    // Перетаскивание меняет ручной порядок; при активном поиске оно отключено.
-    const bool can_drag = s.search.empty();
+    // Встроенный drag пока доступен только для плоского списка корней.
+    const bool only_roots = std::all_of(s.list.begin(), s.list.end(),
+                                        [](const ui_detail::BrickRow& row) { return row.depth == 0; });
+    const bool can_drag = s.search.empty() && only_roots;
+    int hovered_comment_id = 0;
     for (std::size_t i = 0; i < s.list.size(); ++i) {
-        const Snippet sn = s.list[i]; // копия: при drop список будет изменён
-        ImGui::PushID(sn.id);
+        const ui_detail::BrickRow row = s.list[i];
+        const Brick& brick = row.brick;
+        const Snippet* snippet = brick.snippet.has_value() ? &*brick.snippet : nullptr;
+        ImGui::PushID(brick.id);
 
-        const bool single_line = sn.title == sn.body;
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + row.depth * 22.0f);
+        const std::string title = snippet != nullptr ? snippet->title : "Пустой кирпич";
+        const std::string preview = snippet != nullptr
+                                        ? snippet->body.substr(0, snippet->body.find('\n'))
+                                        : std::string();
+        const bool single_line = snippet == nullptr || snippet->title == snippet->body;
         const float block_h = pad_y * 2.0f + (single_line ? line_h : line_h * 2.0f + gap);
         const ImVec2 pos = ImGui::GetCursorScreenPos();
         const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
@@ -395,19 +534,31 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         const bool pressed = ImGui::InvisibleButton("##block", ImVec2(width, block_h));
         const bool hovered = ImGui::IsItemHovered();
         if (pressed) {
-            copySnippetToClipboard(store, sn); // левый клик копирует команду
-            s.dirty = true;                    // use_count изменился
+            copyBrickToClipboard(store, row.root);
+            s.dirty = true;
         }
 
-        // Правый клик — редактирование/удаление.
+        // Правый клик — свойства, редактирование/удаление.
         if (ImGui::BeginPopupContextItem("##context")) {
-            if (ImGui::MenuItem("Редактировать")) {
-                openEditForm(s, sn);
+            if (ImGui::MenuItem("Свойства…")) {
+                openBrickProps(s, brick);
             }
-            if (ImGui::MenuItem("Удалить")) {
-                s.delete_id = sn.id;
-                s.delete_title = sn.title;
-                s.delete_open = true;
+            if (snippet != nullptr) {
+                if (ImGui::MenuItem("Редактировать")) {
+                    openEditForm(s, *snippet);
+                }
+                if (ImGui::MenuItem("Удалить")) {
+                    s.delete_id = snippet->id;
+                    s.delete_title = snippet->title;
+                    s.delete_open = true;
+                }
+            } else if (ImGui::MenuItem("Удалить кирпич")) {
+                if (store.trashBrick(brick.id)) {
+                    store.addLog("delete", "Кирпич #" + std::to_string(brick.id) + " перемещён в корзину");
+                } else {
+                    store.addLog("delete", "Не удалось удалить кирпич: " + store.lastError(), true);
+                }
+                s.dirty = true;
             }
             ImGui::EndPopup();
         }
@@ -419,7 +570,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             if (ImGui::BeginDragDropSource()) {
                 const int source_index = static_cast<int>(i);
                 ImGui::SetDragDropPayload(kSnippetDragType, &source_index, sizeof(source_index));
-                ImGui::TextUnformatted(sn.title.c_str());
+                ImGui::TextUnformatted(title.c_str());
                 ImGui::EndDragDropSource();
             }
             if (ImGui::BeginDragDropTarget()) {
@@ -439,16 +590,16 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                     }
                     if (source_index != target_index && source_index >= 0 &&
                         source_index < static_cast<int>(s.list.size())) {
-                        Snippet moved = std::move(s.list[static_cast<std::size_t>(source_index)]);
+                        ui_detail::BrickRow moved = std::move(s.list[static_cast<std::size_t>(source_index)]);
                         s.list.erase(s.list.begin() + source_index);
                         s.list.insert(s.list.begin() + target_index, std::move(moved));
                         std::vector<int> ids;
                         ids.reserve(s.list.size());
-                        for (const Snippet& item : s.list) {
-                            ids.push_back(item.id);
+                        for (const ui_detail::BrickRow& item : s.list) {
+                            ids.push_back(item.brick.id);
                         }
-                        if (store.reorderBookmark(s.active_bookmark, ids)) {
-                            store.addLog("reorder", "Изменён порядок сниппетов в закладке «" +
+                        if (store.reorderBricks(s.active_bookmark, 0, ids)) {
+                            store.addLog("reorder", "Изменён порядок кирпичей в закладке «" +
                                                         std::string(activeBookmarkName(s)) + "»");
                         } else {
                             const std::string error = store.lastError();
@@ -464,27 +615,40 @@ void Ui::draw(SnippetStore& store, bool& quit) {
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 end(pos.x + width, pos.y + block_h);
+        const bool colored = brick.style.color != 0;
+        const std::array<float, 3> bg_rgb = colorToRgb(brick.style.color);
+        const ImVec4 custom_bg = colored ? ImVec4(bg_rgb[0], bg_rgb[1], bg_rgb[2], 1.0f) : ImVec4();
+        const ImVec4 brick_text_vec = colored ? contrastText(brick.style.color) : fg;
+        const ImU32 brick_text = ImGui::GetColorU32(brick_text_vec);
+        const ImU32 brick_dim = colored
+                                    ? ImGui::GetColorU32(appearance::mix(brick_text_vec, custom_bg, 0.25f))
+                                    : col_dim;
+        const float rounding = static_cast<float>(brick.style.corner_radius);
         dl->AddRectFilled(pos, end,
-                          ImGui::GetColorU32(appearance::mix(bg, fg, hovered ? 0.16f : 0.07f)),
-                          style.FrameRounding);
+                          colored ? ImGui::GetColorU32(appearance::mix(custom_bg, brick_text_vec,
+                                                                        hovered ? 0.08f : 0.0f))
+                                  : ImGui::GetColorU32(appearance::mix(bg, fg, hovered ? 0.16f : 0.07f)),
+                          rounding);
         dl->AddRect(pos, end,
-                    ImGui::GetColorU32(appearance::mix(bg, fg, hovered ? 0.40f : 0.18f)),
-                    style.FrameRounding);
+                    colored ? ImGui::GetColorU32(appearance::mix(custom_bg, brick_text_vec,
+                                                                  hovered ? 0.50f : 0.25f))
+                            : ImGui::GetColorU32(appearance::mix(bg, fg, hovered ? 0.40f : 0.18f)),
+                    rounding);
 
-        const std::string meta = snippetMeta(sn);
+        const std::string meta = snippet != nullptr ? snippetMeta(*snippet) : std::string();
         const float meta_x = pos.x + width - pad_x - ImGui::CalcTextSize(meta.c_str()).x;
         if (!meta.empty() && meta_x > pos.x + pad_x) {
-            dl->AddText(ImVec2(meta_x, pos.y + pad_y), col_dim, meta.c_str());
+            dl->AddText(ImVec2(meta_x, pos.y + pad_y), brick_dim, meta.c_str());
         }
         const float clip_right = std::max(pos.x + pad_x + 1.0f,
                                           meta.empty() ? pos.x + width - pad_x : meta_x - spacing);
         dl->PushClipRect(ImVec2(pos.x + pad_x, pos.y), ImVec2(clip_right, pos.y + block_h), true);
         if (single_line) {
-            dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y), col_text, sn.body.c_str());
+            dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y), brick_text,
+                        snippet != nullptr ? snippet->body.c_str() : title.c_str());
         } else {
-            dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y), col_text, sn.title.c_str());
-            const std::string preview = sn.body.substr(0, sn.body.find('\n'));
-            dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y + line_h + gap), col_dim, preview.c_str());
+            dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y), brick_text, title.c_str());
+            dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y + line_h + gap), brick_dim, preview.c_str());
         }
         dl->PopClipRect();
 
@@ -495,14 +659,35 @@ void Ui::draw(SnippetStore& store, bool& quit) {
 
         if (hovered) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImGui::SetTooltip("%s", sn.body.c_str());
+            if (!brick.style.comment.empty()) {
+                hovered_comment_id = brick.id;
+                if (s.hovered_brick_id != brick.id) {
+                    s.hovered_brick_id = brick.id;
+                    s.hover_started = static_cast<float>(ImGui::GetTime());
+                } else if (static_cast<float>(ImGui::GetTime()) - s.hover_started >= 0.5f) {
+                    ImGui::BeginTooltip();
+                    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+                    ImGui::TextUnformatted(brick.style.comment.c_str());
+                    ImGui::PopTextWrapPos();
+                    ImGui::EndTooltip();
+                }
+            } else if (snippet != nullptr) {
+                s.hovered_brick_id = 0;
+                ImGui::SetTooltip("%s", snippet->body.c_str());
+            }
         }
         ImGui::PopID();
         if (dropped_here) {
             break; // список изменился — остаток перерисуется в следующем кадре
         }
     }
+    if (hovered_comment_id == 0) {
+        s.hovered_brick_id = 0;
+    }
     ImGui::EndChild();
+    if (bookmark_colored) {
+        ImGui::PopStyleColor();
+    }
 
     // --- Inline-добавление: строка, Enter превращает её в блок-сниппет ---
     if (s.focus_new) {
@@ -619,30 +804,32 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         }
     }
 
-    // --- Окно добавления/переименования закладки ---
+    // --- Окно новой закладки / свойств закладки ------------------------------
     if (s.bookmark_form_open) {
         ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         bool open = true;
-        if (ImGui::Begin("Закладка##bookmark", &open,
+        if (ImGui::Begin("Свойства закладки##bookmark", &open,
                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse |
                              ImGuiWindowFlags_NoSavedSettings)) {
             if (escapePressed()) {
                 open = false;
             }
-            ImGui::TextUnformatted(s.bookmark_mode == 1 ? "Новая закладка" : "Переименовать закладку");
+            ImGui::TextUnformatted(s.bookmark_mode == 1 ? "Новая закладка" : "Название и цвет");
             ImGui::Separator();
             ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16.0f);
             ImGui::InputText("Название", &s.bookmark_name);
+            ImGui::ColorEdit3("Цвет закладки", s.bookmark_color.data());
             if (!s.bookmark_error.empty()) {
                 ImGui::TextColored(red, "%s", s.bookmark_error.c_str());
             }
             ImGui::Spacing();
             if (ImGui::Button("Сохранить")) {
                 const std::string name = s.bookmark_name;
+                const std::uint32_t color = rgbToColor(s.bookmark_color);
                 bool ok = false;
                 if (s.bookmark_mode == 1) {
                     const int new_id = store.addBookmark(name);
-                    ok = new_id > 0;
+                    ok = new_id > 0 && store.setBookmarkColor(new_id, color);
                     if (ok) {
                         s.active_bookmark = new_id; // сразу переключаемся на новую закладку
                         s.dirty = true;
@@ -654,10 +841,11 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                                                      s.bookmark_error, true);
                     }
                 } else {
-                    ok = store.renameBookmark(s.bookmark_edit_id, name);
+                    ok = store.renameBookmark(s.bookmark_edit_id, name) &&
+                         store.setBookmarkColor(s.bookmark_edit_id, color);
                     if (ok) {
                         store.addLog("bookmark", "Закладка #" + std::to_string(s.bookmark_edit_id) +
-                                                     " переименована в «" + name + "»");
+                                                     " изменена: «" + name + "»");
                     } else {
                         s.bookmark_error = store.lastError();
                         store.addLog("bookmark", "Не удалось переименовать закладку #" +
@@ -692,7 +880,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             if (escapePressed()) {
                 open = false;
             }
-            ImGui::Text("Удалить закладку «%s»?\nЕё сниппеты будут перенесены в другую закладку.",
+            ImGui::Text("Удалить закладку «%s»?\nЗакладка и её кирпичи будут помещены в «Удалённые».",
                         s.delete_bookmark_name.c_str());
             ImGui::Spacing();
             if (ImGui::Button("Удалить")) {
@@ -700,7 +888,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 const std::string name = s.delete_bookmark_name;
                 if (store.removeBookmark(id)) {
                     store.addLog("bookmark", "Удалена закладка «" + name + "» (#" +
-                                                 std::to_string(id) + "), сниппеты перенесены");
+                                                 std::to_string(id) + ") в корзину");
                     s.bookmarks_dirty = true;
                     s.dirty = true;
                 } else {
@@ -719,6 +907,49 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             s.delete_bookmark_open = false;
             s.delete_bookmark_id = 0;
             s.delete_bookmark_name.clear();
+        }
+    }
+
+    // --- Свойства кирпича ---------------------------------------------------
+    if (s.brick_props_open) {
+        ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        bool open = true;
+        if (ImGui::Begin("Свойства кирпича##brick_props", &open,
+                         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse |
+                             ImGuiWindowFlags_NoSavedSettings)) {
+            if (escapePressed()) {
+                open = false;
+            }
+            ImGui::ColorEdit3("Цвет", s.brick_color.data());
+            ImGui::SliderInt("Скругление", &s.brick_radius, 0, kBrickMaxRadius, "%d px");
+            ImGui::InputTextMultiline("Комментарий", &s.brick_comment,
+                                      ImVec2(ImGui::GetFontSize() * 26.0f, ImGui::GetTextLineHeight() * 5.0f));
+            if (!s.brick_error.empty()) {
+                ImGui::TextColored(red, "%s", s.brick_error.c_str());
+            }
+            ImGui::Spacing();
+            if (ImGui::Button("Сохранить")) {
+                const BrickStyle brick_style{rgbToColor(s.brick_color), s.brick_radius, s.brick_comment};
+                if (store.setBrickStyle(s.brick_props_id, brick_style)) {
+                    store.addLog("update", "Изменены свойства кирпича #" +
+                                               std::to_string(s.brick_props_id));
+                    s.dirty = true;
+                    open = false;
+                } else {
+                    s.brick_error = store.lastError();
+                    store.addLog("update", "Не удалось изменить кирпич #" +
+                                               std::to_string(s.brick_props_id) + ": " + s.brick_error, true);
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Отмена")) {
+                open = false;
+            }
+        }
+        ImGui::End();
+        if (!open) {
+            s.brick_props_open = false;
+            s.brick_error.clear();
         }
     }
 
