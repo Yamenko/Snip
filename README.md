@@ -90,6 +90,7 @@ cmake --build build -j"$(nproc)"
 
 # 3. Тесты хранилища (159 проверок, без UI)
 ctest --test-dir build --output-on-failure
+# CTest также запускает отдельный тест распознавателя жестов и геометрии.
 
 # 4. Запуск
 ./build/snip
