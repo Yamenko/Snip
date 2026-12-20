@@ -1,6 +1,7 @@
 // snip — тесты распознавателя жестов без UI.
 
 #include "Gesture.h"
+#include "Brick.h"
 
 #include <cstdio>
 
@@ -51,6 +52,13 @@ int main() {
     CHECK(gesture.cancel().action == GestureAction::Cancel);
     CHECK(!gesture.active());
     CHECK(gesture.cancel().action == GestureAction::None);
+
+    BrickGeometry g = snapBrickAt(126.0f, 74.0f, 10.0f, 12, 6);
+    CHECK(g.x == 13 && g.y == 7 && g.width == 12 && g.height == 6);
+    g = snapBrickInside(200.0f, 200.0f, 10.0f, 18, 10, 8, 4);
+    CHECK(g.x == 10 && g.y == 6);
+    g = snapBrickInside(-30.0f, -20.0f, 10.0f, 18, 10, 8, 4);
+    CHECK(g.x == 0 && g.y == 0);
 
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);

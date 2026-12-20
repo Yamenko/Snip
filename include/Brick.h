@@ -54,3 +54,10 @@ struct BrickDraft {
     std::int64_t created_at = 0;
     std::int64_t last_used = 0;
 };
+
+// Превращает пиксельную позицию курсора в целочисленные клетки.
+BrickGeometry snapBrickAt(float local_x, float local_y, float cell,
+                          int width, int height);
+// То же для вложения: координаты ограничиваются внутренней областью родителя.
+BrickGeometry snapBrickInside(float local_x, float local_y, float cell,
+                              int inner_width, int inner_height, int width, int height);
