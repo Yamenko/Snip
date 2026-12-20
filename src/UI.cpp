@@ -6,6 +6,7 @@
 #include "UI.h"
 
 #include "Appearance.h"
+#include "Gesture.h"
 #include "LogsWindow.h"
 #include "Text.h"
 #include "Transfer.h"
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cfloat>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -45,6 +47,10 @@ struct State {
     int trash_count = 0;
     bool purge_confirm_open = false;
     std::string general_error;
+    PressGesture press;
+    int drag_brick_id = 0;
+    ImVec2 drag_offset{};
+    BrickDropPlan drag_plan;
 
     std::string new_text;              // inline-строка нового сниппета
     bool focus_new = false;
@@ -353,11 +359,16 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
     ImDrawList* draw = ImGui::GetWindowDrawList();
     ImGui::PushID(brick.id);
     ImGui::SetCursorScreenPos(pos);
-    if (ImGui::InvisibleButton("##brick", size)) {
-        copyBrickToClipboard(store, root);
-        s.dirty = true;
-    }
+    ImGui::InvisibleButton("##brick", size);
     const bool hovered = ImGui::IsItemHovered();
+    if (hovered && s.search.empty() && ImGui::IsMouseClicked(0)) {
+        s.press.press(brick.id, ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y,
+                      ImGui::GetTime());
+        s.drag_brick_id = 0;
+        s.drag_offset = ImVec2(ImGui::GetIO().MousePos.x - pos.x,
+                               ImGui::GetIO().MousePos.y - pos.y);
+        s.drag_plan = {};
+    }
     drawBrickContextMenu(store, s, brick, snippet);
 
     const bool colored = brick.style.color != 0;
@@ -695,6 +706,62 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             for (const ui_detail::BrickRow& row : s.list) {
                 if (row.depth == 0) {
                     drawFreeBrick(s, store, row.brick, row.root, origin, cell);
+                }
+            }
+            if (s.press.active()) {
+                const ImVec2 mouse = ImGui::GetIO().MousePos;
+                if (!ImGui::GetIO().MouseDown[0]) {
+                    const GestureEvent event = s.press.release(mouse.x, mouse.y, ImGui::GetTime());
+                    if (event.action == GestureAction::Click) {
+                        for (const ui_detail::BrickRow& row : s.list) {
+                            if (row.brick.id == event.source_id) {
+                                copyBrickToClipboard(store, row.root);
+                                s.dirty = true;
+                                break;
+                            }
+                        }
+                    } else if (event.action == GestureAction::DragEnd &&
+                               s.drag_brick_id > 0 && s.drag_plan.valid) {
+                        if (store.moveBrick(s.drag_brick_id, s.drag_plan.parent_id, s.drag_plan.geometry)) {
+                            store.addLog("reorder", "Кирпич #" + std::to_string(s.drag_brick_id) + " перемещён");
+                        } else {
+                            store.addLog("reorder", "Не удалось переместить кирпич: " + store.lastError(), true);
+                        }
+                        s.dirty = true;
+                    }
+                    s.drag_brick_id = 0;
+                    s.drag_plan = {};
+                } else {
+                    const GestureEvent event = s.press.update(mouse.x, mouse.y, ImGui::GetTime());
+                    if (event.action == GestureAction::DragStart) {
+                        s.drag_brick_id = event.source_id;
+                    }
+                    if (s.press.dragging() && s.drag_brick_id > 0) {
+                        std::vector<Brick> roots;
+                        for (const ui_detail::BrickRow& row : s.list) {
+                            if (row.depth == 0) {
+                                roots.push_back(row.root);
+                            }
+                        }
+                        const int cell_x = static_cast<int>(std::floor(
+                            (mouse.x - s.drag_offset.x - origin.x) / cell));
+                        const int cell_y = static_cast<int>(std::floor(
+                            (mouse.y - s.drag_offset.y - origin.y) / cell));
+                        s.drag_plan = planBrickDrop(roots, s.drag_brick_id, cell_x, cell_y);
+                        for (const ui_detail::BrickRow& row : s.list) {
+                            if (row.brick.id == s.drag_brick_id) {
+                                const ImVec2 ghost(mouse.x - s.drag_offset.x, mouse.y - s.drag_offset.y);
+                                const ImVec2 ghost_end(ghost.x + row.brick.geometry.width * cell,
+                                                       ghost.y + row.brick.geometry.height * cell);
+                                ImDrawList* draw = ImGui::GetWindowDrawList();
+                                draw->AddRectFilled(ghost, ghost_end,
+                                    s.drag_plan.valid ? IM_COL32(90, 170, 255, 90) : IM_COL32(255, 80, 80, 90),
+                                    8.0f);
+                                draw->AddRect(ghost, ghost_end, IM_COL32(180, 220, 255, 220), 8.0f);
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
