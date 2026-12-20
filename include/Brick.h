@@ -36,6 +36,7 @@ struct Brick {
     int position = 0;
     BrickGeometry geometry;
     BrickStyle style;
+    std::string command_separator = " "; // разделитель команд группы
     std::int64_t deleted_at = 0;
     std::optional<Snippet> snippet;
     std::vector<Brick> children;
@@ -47,6 +48,7 @@ struct BrickDraft {
     int parent_id = 0;
     BrickGeometry geometry;
     BrickStyle style;
+    std::string command_separator = " ";
     std::string title;
     std::string body;
     std::vector<std::string> tags;

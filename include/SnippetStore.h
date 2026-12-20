@@ -46,6 +46,8 @@ public:
     bool growBrickToFitChildren(int brick_id);
     bool growBrickForChild(int brick_id, BrickGeometry child_geometry);
     bool setBrickStyle(int brick_id, BrickStyle style);
+    // Одной операцией сохраняет стиль и разделитель команд группы.
+    bool setBrickProperties(int brick_id, BrickStyle style, const std::string& command_separator);
     // Переносит кирпич с поддеревом к другому родителю (0 — корень холста).
     bool moveBrick(int brick_id, int new_parent_id, BrickGeometry geometry);
     // ids — полный список соседей (кирпичей с тем же bookmark_id и parent_id).
@@ -111,7 +113,8 @@ private:
     bool sqlError(const char* what);
     bool saveTags(int snippet_id, const std::vector<std::string>& tags);
     int insertBrick(int bookmark_id, int snippet_id, int parent_id,
-                    BrickGeometry geometry, BrickStyle style);
+                    BrickGeometry geometry, BrickStyle style,
+                    const std::string& command_separator = " ");
     bool checkBrickPlacement(int bookmark_id, int parent_id, int exclude_id,
                              const BrickGeometry& geometry);
     bool parentIsDescendant(int brick_id, int possible_parent_id);

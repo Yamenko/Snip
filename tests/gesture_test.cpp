@@ -2,6 +2,7 @@
 
 #include "Gesture.h"
 #include "Brick.h"
+#include "BrickCommand.h"
 
 #include <cstdio>
 
@@ -278,6 +279,48 @@ int main() {
               group_layout->sibling_updates[0].geometry.x == 2 &&
               group_layout->sibling_updates[0].geometry.y == 11);
     }
+
+    Snippet first;
+    first.id = 81;
+    first.body = "echo one\nnext";
+    Snippet second;
+    second.id = 82;
+    second.body = "echo two";
+    Snippet third;
+    third.id = 83;
+    third.body = "echo three\r\nlast";
+    Brick command_group;
+    command_group.snippet = first;
+    command_group.command_separator = "&&";
+    Brick command_child;
+    command_child.snippet = second;
+    Brick command_grandchild;
+    command_grandchild.snippet = third;
+    command_child.children.push_back(command_grandchild);
+    command_group.children.push_back(command_child);
+    std::vector<int> command_ids;
+    CHECK(composeBrickCommand(command_group, command_ids) ==
+          "echo one next&&echo two&&echo three last");
+    CHECK((command_ids == std::vector<int>{81, 82, 83}));
+    command_group.command_separator = "|";
+    command_ids.clear();
+    CHECK(composeBrickCommand(command_group, command_ids) ==
+          "echo one next|echo two|echo three last");
+    command_group.command_separator = " ";
+    command_ids.clear();
+    CHECK(composeBrickCommand(command_group, command_ids) ==
+          "echo one next echo two echo three last");
+
+    Brick leaf_command;
+    leaf_command.command_separator = "&&";
+    leaf_command.snippet = first;
+    command_ids.clear();
+    CHECK(composeBrickCommand(leaf_command, command_ids) == "echo one\nnext");
+    CHECK((command_ids == std::vector<int>{81}));
+    Brick empty_command;
+    command_ids.clear();
+    CHECK(composeBrickCommand(empty_command, command_ids).empty());
+    CHECK(command_ids.empty());
 
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);

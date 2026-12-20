@@ -6,6 +6,7 @@
 #include "UI.h"
 
 #include "Appearance.h"
+#include "BrickCommand.h"
 #include "Gesture.h"
 #include "Localization.h"
 #include "LogsWindow.h"
@@ -92,6 +93,7 @@ struct State {
     std::array<float, 3> brick_color{};
     int brick_radius = 8;
     std::string brick_comment;
+    std::string brick_command_separator = " ";
     std::string brick_error;
     int hovered_brick_id = 0;
     float hover_started = 0.0f;
@@ -183,6 +185,7 @@ void openBrickProps(State& s, const Brick& brick) {
     s.brick_color = colorToRgb(brick.style.color);
     s.brick_radius = brick.style.corner_radius;
     s.brick_comment = brick.style.comment;
+    s.brick_command_separator = brick.command_separator;
     s.brick_error.clear();
     s.brick_props_open = true;
 }
@@ -249,33 +252,6 @@ std::string snippetMeta(const Snippet& sn) {
         meta += "×" + std::to_string(sn.use_count);
     }
     return meta;
-}
-
-void appendGroupCommand(const Snippet& snippet, std::string& out, std::vector<int>& ids) {
-    if (!out.empty()) {
-        out.push_back(' ');
-    }
-    for (std::size_t i = 0; i < snippet.body.size(); ++i) {
-        const char c = snippet.body[i];
-        if (c == '\r' || c == '\n') {
-            if (c == '\r' && i + 1 < snippet.body.size() && snippet.body[i + 1] == '\n') {
-                ++i;
-            }
-            out.push_back(' ');
-        } else {
-            out.push_back(c);
-        }
-    }
-    ids.push_back(snippet.id);
-}
-
-void collectBrickCommands(const Brick& brick, std::string& out, std::vector<int>& ids) {
-    if (brick.snippet.has_value()) {
-        appendGroupCommand(*brick.snippet, out, ids);
-    }
-    for (const Brick& child : brick.children) {
-        collectBrickCommands(child, out, ids);
-    }
 }
 
 std::vector<Brick> rootBricks(const State& s) {
@@ -500,16 +476,8 @@ void updateDropPreview(State& s, const std::vector<Brick>& roots, const ImVec2& 
 
 // Короткий клик всегда копирует корневой кирпич и всё его поддерево.
 void copyBrickToClipboard(SnippetStore& store, const Brick& root) {
-    std::string command;
     std::vector<int> ids;
-    if (root.children.empty()) {
-        if (root.snippet.has_value()) {
-            command = root.snippet->body;
-            ids.push_back(root.snippet->id);
-        }
-    } else {
-        collectBrickCommands(root, command, ids);
-    }
+    const std::string command = composeBrickCommand(root, ids);
     if (command.empty() || ids.empty()) {
         return;
     }
@@ -1762,13 +1730,29 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                              "%d px");
             ImGui::InputTextMultiline(s.language.text("Комментарий"), &s.brick_comment,
                                       ImVec2(ImGui::GetFontSize() * 26.0f, ImGui::GetTextLineHeight() * 5.0f));
+            ImGui::InputText(s.language.text("Разделитель команд"), &s.brick_command_separator);
+            ImGui::TextDisabled("%s", s.language.text("Между командами группы; по умолчанию пробел"));
+            ImGui::TextUnformatted(s.language.text("Пресеты:"));
+            ImGui::SameLine();
+            if (ImGui::SmallButton(s.language.text("Пробел"))) {
+                s.brick_command_separator = " ";
+            }
+            for (const char* preset : {"&&", "||", "|", ";"}) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton(preset)) {
+                    s.brick_command_separator = preset;
+                }
+            }
             if (!s.brick_error.empty()) {
                 ImGui::TextColored(red, "%s", s.brick_error.c_str());
             }
             ImGui::Spacing();
             if (ImGui::Button(s.language.text("Сохранить"))) {
                 const BrickStyle brick_style{rgbToColor(s.brick_color), s.brick_radius, s.brick_comment};
-                if (store.setBrickStyle(s.brick_props_id, brick_style)) {
+                if (s.brick_command_separator.empty()) {
+                    s.brick_error = s.language.text("Разделитель команд не может быть пустым");
+                } else if (store.setBrickProperties(s.brick_props_id, brick_style,
+                                                    s.brick_command_separator)) {
                     store.addLog("update", "Изменены свойства кирпича #" +
                                                std::to_string(s.brick_props_id));
                     s.dirty = true;

@@ -64,7 +64,8 @@ endif()
 
 # --- Приложение и тест ---
 add_library(snip_core STATIC src/SnippetStore.cpp src/Transfer.cpp src/FileSystem.cpp
-    src/Gesture.cpp src/BrickPlacement.cpp src/Localization.cpp src/Platform.cpp)
+    src/Gesture.cpp src/BrickPlacement.cpp src/BrickCommand.cpp src/Localization.cpp
+    src/Platform.cpp)
 target_include_directories(snip_core PUBLIC include)
 target_link_libraries(snip_core PUBLIC sqlite3)
 

@@ -146,7 +146,18 @@ int main() {
             CHECK(tree[0].style.color == 0x112233u);
             CHECK(tree[0].style.corner_radius == 12);
             CHECK(tree[0].style.comment == "Описание группы");
+            CHECK(tree[0].command_separator == " ");
         }
+        CHECK(!store.setBrickProperties(brick1, {0x112233u, 12, "Описание группы"}, ""));
+        CHECK(!store.setBrickProperties(
+            brick1, {0x112233u, 12, "Описание группы"}, std::string(65, '&')));
+        CHECK(store.setBrickProperties(brick1, {0x112233u, 12, "Описание группы"}, "&&"));
+        tree = store.getBrickTree(general);
+        CHECK(!tree.empty() && tree[0].command_separator == "&&");
+        // Старый вызов изменения стиля не должен сбрасывать разделитель команд.
+        CHECK(store.setBrickStyle(brick1, {0x112233u, 12, "Описание группы"}));
+        tree = store.getBrickTree(general);
+        CHECK(!tree.empty() && tree[0].command_separator == "&&");
         CHECK(store.setBookmarkColor(general, 0xAABBCCu));
         CHECK(store.renameBookmark(general, "Главная"));
         bookmarks = store.getBookmarks();
@@ -300,6 +311,7 @@ int main() {
         if (!tree.empty()) {
             CHECK(tree[0].style.color == 0x112233u);
             CHECK(tree[0].style.comment == "Описание группы");
+            CHECK(tree[0].command_separator == "&&");
         }
         CHECK(store.getSetting("view_mode", "vertical") == "free");
     }
@@ -322,6 +334,7 @@ int main() {
             root.bookmark_id = blocks;
             root.geometry = {2, 3, 16, 12};
             root.style = {0x112233u, 14, "Корневая группа"};
+            root.command_separator = "&&";
             root.title = "Root";
             root.body = "echo root";
             root.tags = {"tree"};
@@ -334,6 +347,7 @@ int main() {
             child.parent_id = root_id;
             child.geometry = {1, 1, 8, 4};
             child.style = {0x445566u, 6, "Дочерний"};
+            child.command_separator = "|";
             child.title = "Child";
             child.body = "echo child";
             child.tags.clear();
@@ -351,6 +365,7 @@ int main() {
                 CHECK(json.find("\"version\": 2") != std::string::npos);
                 CHECK(json.find("\"children\":[{") != std::string::npos);
                 CHECK(json.find("Корневая группа") != std::string::npos);
+                CHECK(json.find("\"command_separator\":\"&&\"") != std::string::npos);
             }
 
             SnippetStore target;
@@ -372,6 +387,7 @@ int main() {
                     CHECK(tree[0].style.color == 0x112233u);
                     CHECK(tree[0].style.corner_radius == 14);
                     CHECK(tree[0].style.comment == "Корневая группа");
+                    CHECK(tree[0].command_separator == "&&");
                     CHECK(tree[0].children.size() == 1);
                     if (tree[0].children.size() == 1) {
                         const Brick& nested = tree[0].children[0];
@@ -379,11 +395,12 @@ int main() {
                         CHECK(nested.parent_id == tree[0].id);
                         CHECK(nested.geometry.x == 1 && nested.geometry.y == 1);
                         CHECK(nested.style.comment == "Дочерний");
+                        CHECK(nested.command_separator == "|");
                     }
                     CHECK(root_brick != nullptr);
                 }
                 CHECK(tree.size() == 2 && tree[1].snippet_id == 0 &&
-                      tree[1].style.comment == "Пустой");
+                      tree[1].style.comment == "Пустой" && tree[1].command_separator == " ");
             }
             const int snippet_count_before = static_cast<int>(target.getAll().size());
             const transfer::ImportResult duplicate =
@@ -418,7 +435,39 @@ int main() {
         removeDbFiles(target_db);
     }
 
-    // Старая схема не мигрируется: программа ещё не выпускалась.
+    // База без command_separator обновляется без потери кирпичей.
+    {
+        const fs::path old_bricks = fs::temp_directory_path() / "snip_separator_migration_test.db";
+        removeDbFiles(old_bricks);
+        CHECK(execSql(old_bricks,
+                      "CREATE TABLE bookmarks (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                      "name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, "
+                      "color INTEGER NOT NULL DEFAULT 0, deleted_at INTEGER NOT NULL DEFAULT 0);"
+                      "CREATE TABLE bricks (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                      "bookmark_id INTEGER NOT NULL, snippet_id INTEGER UNIQUE, parent_id INTEGER, "
+                      "position INTEGER NOT NULL DEFAULT 0, x INTEGER NOT NULL DEFAULT 0, "
+                      "y INTEGER NOT NULL DEFAULT 0, width INTEGER NOT NULL DEFAULT 8, "
+                      "height INTEGER NOT NULL DEFAULT 4, color INTEGER NOT NULL DEFAULT 0, "
+                      "corner_radius INTEGER NOT NULL DEFAULT 8, comment TEXT NOT NULL DEFAULT '', "
+                      "deleted_at INTEGER NOT NULL DEFAULT 0);"
+                      "INSERT INTO bookmarks(id, name, position) VALUES(1, 'Old', 0);"
+                      "INSERT INTO bricks(bookmark_id, position, x, y, width, height) "
+                      "VALUES(1, 0, 0, 3, 20, 12);"));
+        SnippetStore store;
+        CHECK(store.init(old_bricks.u8string()));
+        std::vector<Brick> migrated = store.getBrickTree(1);
+        CHECK(migrated.size() == 1 && migrated[0].command_separator == " ");
+        if (!migrated.empty()) {
+            CHECK(store.setBrickProperties(migrated[0].id, migrated[0].style, "||"));
+        }
+        store.close();
+        CHECK(store.init(old_bricks.u8string())); // повторный init не ломает миграцию
+        migrated = store.getBrickTree(1);
+        CHECK(migrated.size() == 1 && migrated[0].command_separator == "||");
+        removeDbFiles(old_bricks);
+    }
+
+    // Старая many-to-many схема не мигрируется.
     {
         const fs::path legacy = fs::temp_directory_path() / "snip_legacy_rejected_test.db";
         removeDbFiles(legacy);

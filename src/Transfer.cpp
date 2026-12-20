@@ -474,6 +474,7 @@ std::string brickJson(const Brick& brick, int& snippet_count) {
     out += ",\"color\":" + std::to_string(brick.style.color);
     out += ",\"corner_radius\":" + std::to_string(brick.style.corner_radius);
     out += ",\"comment\":" + quote(brick.style.comment);
+    out += ",\"command_separator\":" + quote(brick.command_separator);
     if (brick.snippet.has_value()) {
         const Snippet& sn = *brick.snippet;
         ++snippet_count;
@@ -758,6 +759,11 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                 draft.style.corner_radius = static_cast<int>(std::clamp<std::int64_t>(
                     intField(value, "corner_radius", 8), -1000000, 1000000));
                 draft.style.comment = stringField(value, "comment");
+                const JsonValue* separator = value.get("command_separator");
+                draft.command_separator =
+                    separator != nullptr && separator->type == JsonValue::String
+                        ? separator->string
+                        : std::string(" ");
                 if (has_snippet) {
                     draft.title = title;
                     draft.body = body;
@@ -783,7 +789,8 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                                 node.geometry.height == draft.geometry.height &&
                                 node.style.color == draft.style.color &&
                                 node.style.corner_radius == draft.style.corner_radius &&
-                                node.style.comment == draft.style.comment) {
+                                node.style.comment == draft.style.comment &&
+                                node.command_separator == draft.command_separator) {
                                 return node.id;
                             }
                             if (const int found = self(self, node.children); found > 0) {

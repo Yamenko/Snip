@@ -176,6 +176,7 @@ CREATE TABLE IF NOT EXISTS bricks (
     corner_radius INTEGER NOT NULL DEFAULT 8,
     comment TEXT NOT NULL DEFAULT '',
     deleted_at INTEGER NOT NULL DEFAULT 0,
+    command_separator TEXT NOT NULL DEFAULT ' ',
     FOREIGN KEY(bookmark_id) REFERENCES bookmarks(id) ON DELETE CASCADE,
     FOREIGN KEY(snippet_id) REFERENCES snippets(id) ON DELETE CASCADE,
     FOREIGN KEY(parent_id) REFERENCES bricks(id) ON DELETE CASCADE
@@ -204,6 +205,22 @@ bool validGeometry(const BrickGeometry& g) {
 
 bool validStyle(const BrickStyle& style) {
     return style.corner_radius >= 0 && style.corner_radius <= kBrickMaxRadius;
+}
+
+bool validCommandSeparator(const std::string& separator) {
+    if (separator.empty() || separator.size() > 64) {
+        return false;
+    }
+    for (const char c : separator) {
+        const unsigned char byte = static_cast<unsigned char>(c);
+        if (byte < 0x20u && c != '\t' && c != '\n' && c != '\r') {
+            return false;
+        }
+        if (byte == 0x7Fu) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool overlaps(const BrickGeometry& a, const BrickGeometry& b) {
@@ -255,6 +272,7 @@ Brick readBrick(sqlite3_stmt* row, int offset = 0) {
     brick.style.corner_radius = sqlite3_column_int(row, offset + 10);
     brick.style.comment = text(row, offset + 11);
     brick.deleted_at = sqlite3_column_int64(row, offset + 12);
+    brick.command_separator = text(row, offset + 13);
     return brick;
 }
 
@@ -335,8 +353,8 @@ bool SnippetStore::init(const std::string& db_path) {
         return false;
     }
 
-    // Схема создаётся одной транзакцией. Старые БД не поддерживаются: программа
-    // ещё не выпускалась, а прежняя many-to-many схема несовместима с bricks.
+    // Схема создаётся одной транзакцией. Many-to-many схема несовместима с bricks;
+    // новые колонки bricks добавляются к существующей базе без потери данных.
     const bool ready = runInTransaction([&]() -> bool {
         bool legacy = false;
         {
@@ -354,6 +372,27 @@ bool SnippetStore::init(const std::string& db_path) {
         if (!exec(kSchema)) {
             return false;
         }
+        bool has_separator = false;
+        {
+            Stmt columns(db_, "PRAGMA table_info(bricks);");
+            if (!columns || !columns.ok) {
+                return sqlError("Не удалось проверить схему кирпичей");
+            }
+            int column_rc = SQLITE_ROW;
+            while ((column_rc = columns.step()) == SQLITE_ROW) {
+                if (text(columns.s, 1) == "command_separator") {
+                    has_separator = true;
+                    break;
+                }
+            }
+            if (!has_separator && column_rc != SQLITE_DONE) {
+                return sqlError("Не удалось прочитать схему кирпичей");
+            }
+        }
+        if (!has_separator &&
+            !exec("ALTER TABLE bricks ADD COLUMN command_separator TEXT NOT NULL DEFAULT ' ';")) {
+            return false;
+        }
 
         // Если закладок ещё нет (новая БД) — создаём закладку по умолчанию.
         int bookmark_count = 0;
@@ -368,7 +407,7 @@ bool SnippetStore::init(const std::string& db_path) {
             !exec("INSERT INTO bookmarks(name, position) VALUES ('Общие', 0);")) {
             return false;
         }
-        return exec("PRAGMA user_version = 1;");
+        return exec("PRAGMA user_version = 2;");
     });
     if (!ready) {
         close();
@@ -569,9 +608,14 @@ bool SnippetStore::parentIsDescendant(int brick_id, int possible_parent_id) {
 }
 
 int SnippetStore::insertBrick(int bookmark_id, int snippet_id, int parent_id,
-                              BrickGeometry geometry, BrickStyle style) {
+                              BrickGeometry geometry, BrickStyle style,
+                              const std::string& command_separator) {
     if (!validStyle(style)) {
         last_error_ = "Некорректное скругление кирпича";
+        return -1;
+    }
+    if (!validCommandSeparator(command_separator)) {
+        last_error_ = "Некорректный разделитель команд";
         return -1;
     }
     if (!checkBrickPlacement(bookmark_id, parent_id, 0, geometry)) {
@@ -588,8 +632,8 @@ int SnippetStore::insertBrick(int bookmark_id, int snippet_id, int parent_id,
     const int position = sqlite3_column_int(next.s, 0);
 
     Stmt ins(db_, "INSERT INTO bricks(bookmark_id, snippet_id, parent_id, position, "
-                  "x, y, width, height, color, corner_radius, comment) "
-                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);");
+                  "x, y, width, height, color, corner_radius, comment, command_separator) "
+                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);");
     ins.bind(1, static_cast<sqlite3_int64>(bookmark_id));
     if (snippet_id > 0) {
         ins.bind(2, static_cast<sqlite3_int64>(snippet_id));
@@ -608,7 +652,8 @@ int SnippetStore::insertBrick(int bookmark_id, int snippet_id, int parent_id,
         .bind(8, static_cast<sqlite3_int64>(geometry.height))
         .bind(9, static_cast<sqlite3_int64>(style.color))
         .bind(10, static_cast<sqlite3_int64>(style.corner_radius))
-        .bind(11, style.comment);
+        .bind(11, style.comment)
+        .bind(12, command_separator);
     if (!ins || !ins.ok || ins.step() != SQLITE_DONE) {
         sqlError("Не удалось создать кирпич");
         return -1;
@@ -1294,7 +1339,7 @@ std::vector<Brick> SnippetStore::getBrickTree(int bookmark_id) {
     }
     Stmt rows(db_, "SELECT b.id, b.bookmark_id, COALESCE(b.snippet_id, 0), "
                    "COALESCE(b.parent_id, 0), b.position, b.x, b.y, b.width, b.height, "
-                   "b.color, b.corner_radius, b.comment, b.deleted_at "
+                   "b.color, b.corner_radius, b.comment, b.deleted_at, b.command_separator "
                    "FROM bricks b JOIN bookmarks bm ON bm.id = b.bookmark_id "
                    "WHERE b.bookmark_id = ? AND b.deleted_at = 0 AND bm.deleted_at = 0 "
                    "ORDER BY b.position, b.id;");
@@ -1346,7 +1391,7 @@ std::vector<Brick> SnippetStore::getTrashBricks() {
         )
         SELECT b.id, b.bookmark_id, COALESCE(b.snippet_id, 0),
                COALESCE(b.parent_id, 0), b.position, b.x, b.y, b.width, b.height,
-               b.color, b.corner_radius, b.comment, b.deleted_at
+               b.color, b.corner_radius, b.comment, b.deleted_at, b.command_separator
         FROM bricks b JOIN tree t ON t.id = b.id
         ORDER BY b.bookmark_id, b.position, b.id;
     )SQL");
@@ -1413,7 +1458,8 @@ int SnippetStore::addBrick(const BrickDraft& draft) {
         }
     }
     const int brick_id = ok ? insertBrick(draft.bookmark_id, snippet_id, draft.parent_id,
-                                          draft.geometry, draft.style)
+                                          draft.geometry, draft.style,
+                                          draft.command_separator)
                             : -1;
     if (brick_id <= 0 || !commitWrite()) {
         rollbackQuietly();
@@ -1651,6 +1697,38 @@ bool SnippetStore::setBrickStyle(int brick_id, BrickStyle style) {
         .bind(2, static_cast<sqlite3_int64>(style.corner_radius))
         .bind(3, style.comment)
         .bind(4, static_cast<sqlite3_int64>(brick_id));
+    if (!up || !up.ok || up.step() != SQLITE_DONE) {
+        return sqlError("Не удалось сохранить свойства кирпича");
+    }
+    if (sqlite3_changes(db_) == 0) {
+        last_error_ = "Кирпич не найден";
+        return false;
+    }
+    return true;
+}
+
+bool SnippetStore::setBrickProperties(int brick_id, BrickStyle style,
+                                      const std::string& command_separator) {
+    last_error_.clear();
+    if (!ensureOpen()) {
+        return false;
+    }
+    if (!validStyle(style)) {
+        last_error_ = "Некорректное скругление кирпича";
+        return false;
+    }
+    if (!validCommandSeparator(command_separator)) {
+        last_error_ = "Некорректный разделитель команд";
+        return false;
+    }
+    Stmt up(db_, "UPDATE bricks SET color = ?, corner_radius = ?, comment = ?, "
+                 "command_separator = ? WHERE id = ? AND deleted_at = 0 AND bookmark_id IN "
+                 "(SELECT id FROM bookmarks WHERE deleted_at = 0);");
+    up.bind(1, static_cast<sqlite3_int64>(style.color))
+        .bind(2, static_cast<sqlite3_int64>(style.corner_radius))
+        .bind(3, style.comment)
+        .bind(4, command_separator)
+        .bind(5, static_cast<sqlite3_int64>(brick_id));
     if (!up || !up.ok || up.step() != SQLITE_DONE) {
         return sqlError("Не удалось сохранить свойства кирпича");
     }
