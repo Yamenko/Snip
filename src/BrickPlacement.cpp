@@ -309,3 +309,29 @@ BrickGeometry resizeBottomRight(const BrickGeometry& start, float dx, float dy, 
                                std::max(kBrickMinHeight, bounds_height - start.y));
     return result;
 }
+
+BrickGeometry alignBrickGeometry(const BrickGeometry& brick, const BrickGeometry& container,
+                                 BrickAlignment alignment) {
+    BrickGeometry result = brick;
+    switch (alignment) {
+        case BrickAlignment::Left:
+            result.x = container.x;
+            break;
+        case BrickAlignment::HCenter:
+            result.x = container.x + (container.width - brick.width) / 2;
+            break;
+        case BrickAlignment::Right:
+            result.x = container.x + container.width - brick.width;
+            break;
+        case BrickAlignment::Top:
+            result.y = container.y;
+            break;
+        case BrickAlignment::VCenter:
+            result.y = container.y + (container.height - brick.height) / 2;
+            break;
+        case BrickAlignment::Bottom:
+            result.y = container.y + container.height - brick.height;
+            break;
+    }
+    return result;
+}

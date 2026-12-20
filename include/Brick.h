@@ -104,3 +104,8 @@ std::optional<BrickDropLayout> planDropWithPush(const std::vector<Brick>& roots,
 // Размер за нижний правый угол: шаг клетки, минимум и границы родителя.
 BrickGeometry resizeBottomRight(const BrickGeometry& start, float dx, float dy, float cell,
                                 int bounds_width, int bounds_height);
+
+enum class BrickAlignment { Left, HCenter, Right, Top, VCenter, Bottom };
+// Выравнивает кирпич по одной оси внутри контейнера (обычно — области родителя).
+BrickGeometry alignBrickGeometry(const BrickGeometry& brick, const BrickGeometry& container,
+                                 BrickAlignment alignment);

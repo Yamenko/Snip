@@ -150,6 +150,19 @@ int main() {
     CHECK(resized.width == kBrickMinWidth && resized.height == kBrickMinHeight);
     resized = resizeBottomRight({2, 3, 8, 4}, 1000.0f, 1000.0f, 10.0f, 20, 15);
     CHECK(resized.width == 18 && resized.height == 12);
+    const BrickGeometry container{2, 4, 30, 20};
+    BrickGeometry aligned = alignBrickGeometry({0, 0, 10, 6}, container, BrickAlignment::Left);
+    CHECK(aligned.x == 2 && aligned.y == 0);
+    aligned = alignBrickGeometry({0, 0, 10, 6}, container, BrickAlignment::Right);
+    CHECK(aligned.x == 22);
+    aligned = alignBrickGeometry({0, 0, 10, 6}, container, BrickAlignment::HCenter);
+    CHECK(aligned.x == 12);
+    aligned = alignBrickGeometry({0, 0, 10, 6}, container, BrickAlignment::Top);
+    CHECK(aligned.y == 4);
+    aligned = alignBrickGeometry({0, 0, 10, 6}, container, BrickAlignment::Bottom);
+    CHECK(aligned.y == 18);
+    aligned = alignBrickGeometry({0, 0, 10, 6}, container, BrickAlignment::VCenter);
+    CHECK(aligned.y == 11);
 
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);
