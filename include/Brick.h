@@ -1,0 +1,42 @@
+// snip — кирпич: контейнер и геометрия, необязательно связанный со сниппетом.
+
+#pragma once
+
+#include "Snippet.h"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+inline constexpr int kBrickCell = 10;
+inline constexpr int kBrickMinWidth = 8;
+inline constexpr int kBrickMinHeight = 4;
+inline constexpr int kBrickPadding = 1;
+inline constexpr int kBrickMaxRadius = 64;
+
+struct BrickGeometry {
+    int x = 0;
+    int y = 0;
+    int width = kBrickMinWidth;
+    int height = kBrickMinHeight;
+};
+
+struct BrickStyle {
+    std::uint32_t color = 0; // 0 — цвет темы
+    int corner_radius = 8;
+    std::string comment;
+};
+
+struct Brick {
+    int id = 0;
+    int bookmark_id = 0;
+    int snippet_id = 0; // 0 — пустой или групповой кирпич
+    int parent_id = 0;  // 0 — корневой
+    int position = 0;
+    BrickGeometry geometry;
+    BrickStyle style;
+    std::int64_t deleted_at = 0;
+    std::optional<Snippet> snippet;
+    std::vector<Brick> children;
+};

@@ -21,6 +21,8 @@ struct Snippet {
 struct Bookmark {
     int id = 0;
     std::string name;
+    std::uint32_t color = 0;     // 0 — цвет темы
+    std::int64_t deleted_at = 0; // 0 — активна, иначе время мягкого удаления
 };
 
 // Запись журнала (таблица logs) для страницы «О программе → Логи».

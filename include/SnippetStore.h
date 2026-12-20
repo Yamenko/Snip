@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "Snippet.h"
+#include "Brick.h"
 
 #include <functional>
 #include <string>
@@ -27,6 +27,27 @@ public:
     // участвуют в ней; false или исключение откатывает все изменения.
     bool runInTransaction(const std::function<bool()>& work);
 
+    // --- Кирпичи -------------------------------------------------------------
+    // Дерево активных кирпичей закладки; геометрия задана в клетках (10 px).
+    std::vector<Brick> getBrickTree(int bookmark_id);
+    // Верхние корни мягко удалённых кирпичей и удалённых закладок.
+    std::vector<Brick> getTrashBricks();
+    // Создаёт пустой корневой кирпич, проверяя сетку и отсутствие пересечений.
+    int addEmptyBrick(int bookmark_id, BrickGeometry geometry, BrickStyle style = {});
+    bool setBrickGeometry(int brick_id, BrickGeometry geometry);
+    bool setBrickStyle(int brick_id, BrickStyle style);
+    // Переносит кирпич с поддеревом к другому родителю (0 — корень холста).
+    bool moveBrick(int brick_id, int new_parent_id, BrickGeometry geometry);
+    // ids — полный список соседей (кирпичей с тем же bookmark_id и parent_id).
+    bool reorderBricks(int bookmark_id, int parent_id, const std::vector<int>& brick_ids);
+    // Мягкое удаление/восстановление; окончательно удаляет только purgeTrash().
+    bool trashBrick(int brick_id);
+    bool restoreBrick(int brick_id);
+    bool restoreBookmark(int bookmark_id);
+    bool purgeTrash();
+    // Пакетно увеличивает use_count скопированных сниппетов.
+    bool incrementUse(const std::vector<int>& ids);
+
     // CRUD. add() возвращает id или -1; остальные — true/false.
     // bookmark_id > 0 — сразу привязать новый сниппет к закладке (в той же транзакции).
     int add(const std::string& title, const std::string& body,
@@ -41,11 +62,11 @@ public:
     // Восстановить статистику сниппета (используется импортом).
     bool setSnippetStats(int snippet_id, int use_count, std::int64_t created_at, std::int64_t last_used);
 
-    // Закладки (именованные коллекции). Последнюю закладку удалить нельзя;
-    // при удалении закладки её сниппеты переносятся в другую закладку.
+    // Активные закладки. removeBookmark() мягко удаляет закладку в корзину.
     std::vector<Bookmark> getBookmarks();
     int addBookmark(const std::string& name);
     bool renameBookmark(int id, const std::string& name);
+    bool setBookmarkColor(int id, std::uint32_t color);
     bool removeBookmark(int id);
     // Сниппеты закладки (с необязательным фильтром по названию/телу).
     std::vector<Snippet> getBookmarkSnippets(int bookmark_id, const std::string& filter = {});
@@ -76,7 +97,12 @@ private:
     bool exec(const char* sql);
     bool sqlError(const char* what);
     bool saveTags(int snippet_id, const std::vector<std::string>& tags);
-    std::vector<Snippet> query(const std::string& filter, int bookmark_id = 0);
+    int insertBrick(int bookmark_id, int snippet_id, int parent_id,
+                    BrickGeometry geometry, BrickStyle style);
+    bool checkBrickPlacement(int bookmark_id, int parent_id, int exclude_id,
+                             const BrickGeometry& geometry);
+    bool parentIsDescendant(int brick_id, int possible_parent_id);
+    std::vector<Snippet> query(const std::string& filter, int bookmark_id = 0, bool trashed = false);
     void rollbackQuietly();
 
     sqlite3* db_ = nullptr;
