@@ -75,3 +75,7 @@ struct BrickDropPlan {
 // кирпича ставится в точку курсора).
 BrickDropPlan planBrickDrop(const std::vector<Brick>& roots, int dragged_id,
                             int pointer_cell_x, int pointer_cell_y);
+// Ближайшая свободная позиция для desired внутри bounds; пусто, если места нет.
+std::optional<BrickGeometry> nearestFreeGeometry(const std::vector<BrickGeometry>& occupied,
+                                                 const BrickGeometry& desired,
+                                                 int bounds_width, int bounds_height);

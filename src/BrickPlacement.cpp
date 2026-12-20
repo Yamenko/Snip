@@ -12,6 +12,11 @@ int clampCell(float local, float cell, int max_value) {
     return std::clamp(snapped, 0, std::max(0, max_value));
 }
 
+bool overlaps(const BrickGeometry& a, const BrickGeometry& b) {
+    return a.x < b.x + b.width && b.x < a.x + a.width &&
+           a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
 } // namespace
 
 BrickGeometry snapBrickAt(float local_x, float local_y, float cell,
@@ -122,4 +127,42 @@ BrickDropPlan planBrickDrop(const std::vector<Brick>& roots, int dragged_id,
     plan.geometry.y = std::clamp(pointer_cell_y - origin_y, 0, inner_h - plan.geometry.height);
     plan.valid = true;
     return plan;
+}
+
+std::optional<BrickGeometry> nearestFreeGeometry(const std::vector<BrickGeometry>& occupied,
+                                                 const BrickGeometry& desired,
+                                                 int bounds_width, int bounds_height) {
+    if (desired.width < kBrickMinWidth || desired.height < kBrickMinHeight ||
+        desired.width > bounds_width || desired.height > bounds_height) {
+        return std::nullopt;
+    }
+    std::optional<BrickGeometry> best;
+    long long best_distance = 0;
+    const int max_x = bounds_width - desired.width;
+    const int max_y = bounds_height - desired.height;
+    for (int y = 0; y <= max_y; ++y) {
+        for (int x = 0; x <= max_x; ++x) {
+            BrickGeometry candidate = desired;
+            candidate.x = x;
+            candidate.y = y;
+            bool free = true;
+            for (const BrickGeometry& other : occupied) {
+                if (overlaps(candidate, other)) {
+                    free = false;
+                    break;
+                }
+            }
+            if (!free) {
+                continue;
+            }
+            const long long dx = x - desired.x;
+            const long long dy = y - desired.y;
+            const long long distance = dx * dx + dy * dy;
+            if (!best.has_value() || distance < best_distance) {
+                best = candidate;
+                best_distance = distance;
+            }
+        }
+    }
+    return best;
 }

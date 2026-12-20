@@ -96,6 +96,12 @@ int main() {
     CHECK(plan.valid && plan.parent_id == 0 && plan.geometry.x == 1 && plan.geometry.y == 2);
     CHECK(!planBrickDrop(plan_roots, 999, 1, 2).valid);
 
+    const std::vector<BrickGeometry> occupied{{0, 0, 8, 4}, {8, 0, 8, 4}};
+    const auto free = nearestFreeGeometry(occupied, {0, 0, 8, 4}, 24, 12);
+    CHECK(!free.has_value() || (free->x == 0 && free->y == 4));
+    CHECK(!nearestFreeGeometry(occupied, {0, 0, 8, 4}, 16, 4).has_value());
+    CHECK(!nearestFreeGeometry(occupied, {0, 0, 8, 4}, 7, 12).has_value());
+
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);
         return 0;
