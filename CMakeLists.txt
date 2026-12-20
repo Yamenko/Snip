@@ -1,0 +1,103 @@
+cmake_minimum_required(VERSION 3.16)
+project(snip LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+
+include(FetchContent)
+find_package(OpenGL REQUIRED)
+find_package(Threads REQUIRED)
+
+# --- GLFW: системный, third_party/glfw или FetchContent ---
+set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+find_package(glfw3 3.3 QUIET)
+if(NOT TARGET glfw)
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/glfw/CMakeLists.txt)
+        add_subdirectory(third_party/glfw EXCLUDE_FROM_ALL)
+    else()
+        FetchContent_Declare(glfw
+            GIT_REPOSITORY https://github.com/glfw/glfw.git
+            GIT_TAG 3.4 GIT_SHALLOW TRUE)
+        FetchContent_MakeAvailable(glfw)
+    endif()
+endif()
+
+# --- ImGui (docking): third_party/imgui или FetchContent ---
+set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
+if(NOT EXISTS ${IMGUI_DIR}/imgui.cpp)
+    FetchContent_Declare(imgui
+        GIT_REPOSITORY https://github.com/ocornut/imgui.git
+        GIT_TAG docking GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(imgui)
+    set(IMGUI_DIR ${imgui_SOURCE_DIR})
+endif()
+add_library(imgui STATIC
+    ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp
+    ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_glfw.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp)
+target_include_directories(imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+target_link_libraries(imgui PUBLIC glfw OpenGL::GL)
+
+# --- SQLite3 amalgamation: third_party/sqlite3 или FetchContent ---
+set(SQLITE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite3)
+if(NOT EXISTS ${SQLITE_DIR}/sqlite3.c)
+    FetchContent_Declare(sqlite3
+        URL https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip)
+    FetchContent_MakeAvailable(sqlite3)
+    set(SQLITE_DIR ${sqlite3_SOURCE_DIR})
+endif()
+add_library(sqlite3 STATIC ${SQLITE_DIR}/sqlite3.c)
+target_include_directories(sqlite3 PUBLIC ${SQLITE_DIR})
+target_link_libraries(sqlite3 PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+if(UNIX AND NOT APPLE)
+    target_link_libraries(sqlite3 PUBLIC m)
+endif()
+
+# --- Приложение и тест ---
+add_library(snip_core STATIC src/SnippetStore.cpp src/Transfer.cpp)
+target_include_directories(snip_core PUBLIC include)
+target_link_libraries(snip_core PUBLIC sqlite3)
+
+add_executable(snip WIN32
+    src/main.cpp
+    src/App.cpp
+    src/Window.cpp
+    src/Platform.cpp
+    src/Appearance.cpp
+    src/UI.cpp
+    src/LogsWindow.cpp
+)
+target_link_libraries(snip PRIVATE snip_core imgui glfw OpenGL::GL)
+
+if(MSVC)
+    # GUI-подсистема (без консольного окна), но с обычной точкой входа main().
+    target_link_options(snip PRIVATE /ENTRY:mainCRTStartup)
+endif()
+
+set(SNIP_OWN_TARGETS snip_core snip)
+option(SNIP_BUILD_TESTS "Собирать тесты хранилища" ON)
+if(SNIP_BUILD_TESTS)
+    enable_testing()
+    add_executable(snip_store_test tests/store_test.cpp)
+    target_link_libraries(snip_store_test PRIVATE snip_core)
+    add_test(NAME store COMMAND snip_store_test)
+    list(APPEND SNIP_OWN_TARGETS snip_store_test)
+endif()
+
+# Предупреждения только для собственного кода, не для third_party.
+foreach(t IN LISTS SNIP_OWN_TARGETS)
+    if(MSVC)
+        target_compile_options(${t} PRIVATE /W4 /utf-8)
+        target_compile_definitions(${t} PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(${t} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endforeach()
