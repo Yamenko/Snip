@@ -501,7 +501,7 @@ void drawBrickContextMenu(SnippetStore& store, State& s, const Brick& brick, con
         return;
     }
     if (trashed) {
-        if (ImGui::MenuItem(s.language.text("Восстановить"))) {
+        if (ImGui::MenuItem(s.language.text("Restore"))) {
             if (store.restoreFromTrash(brick.id)) {
                 store.addLog("trash", "Восстановлен кирпич #" + std::to_string(brick.id));
             } else {
@@ -513,19 +513,19 @@ void drawBrickContextMenu(SnippetStore& store, State& s, const Brick& brick, con
         ImGui::EndPopup();
         return;
     }
-    if (ImGui::MenuItem(s.language.text("Свойства…"))) {
+    if (ImGui::MenuItem(s.language.text("Properties…"))) {
         openBrickProps(s, brick);
     }
     if (snippet != nullptr) {
-        if (ImGui::MenuItem(s.language.text("Редактировать"))) {
+        if (ImGui::MenuItem(s.language.text("Edit"))) {
             openEditForm(s, *snippet);
         }
-        if (ImGui::MenuItem(s.language.text("Удалить"))) {
+        if (ImGui::MenuItem(s.language.text("Delete"))) {
             s.delete_id = snippet->id;
             s.delete_title = snippet->title;
             s.delete_open = true;
         }
-    } else if (ImGui::MenuItem(s.language.text("Удалить кирпич"))) {
+    } else if (ImGui::MenuItem(s.language.text("Delete brick"))) {
         if (store.trashBrick(brick.id)) {
             store.addLog("delete", "Кирпич #" + std::to_string(brick.id) + " перемещён в корзину");
         } else {
@@ -541,7 +541,7 @@ void drawCanvasContextMenu(SnippetStore& store, State& s) {
     if (!ImGui::BeginPopup("##canvas_context")) {
         return;
     }
-    if (ImGui::MenuItem(s.language.text("Создать пустой блок"))) {
+    if (ImGui::MenuItem(s.language.text("Create empty brick"))) {
         const int created = store.addEmptyBrick(
             s.active_bookmark,
             {s.canvas_menu_cell_x, s.canvas_menu_cell_y, kBrickMinWidth, kBrickMinHeight});
@@ -555,7 +555,7 @@ void drawCanvasContextMenu(SnippetStore& store, State& s) {
         }
     }
     ImGui::Separator();
-    if (ImGui::MenuItem(s.language.text("Свойства…"))) {
+    if (ImGui::MenuItem(s.language.text("Properties…"))) {
         for (const Bookmark& bookmark : s.bookmarks) {
             if (bookmark.id == s.active_bookmark) {
                 openBookmarkForm(s, 2, bookmark.id, bookmark.name, bookmark.color);
@@ -715,7 +715,7 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
         }
     } else {
         draw->AddText(ImVec2(pos.x + pad, pos.y + pad), ImGui::GetColorU32(text_color),
-                      s.language.text("Пустой кирпич"));
+                      s.language.text("Empty brick"));
     }
     draw->PopClipRect();
     const bool resizing_this = s.resizing_brick && s.resize_brick_id == brick.id;
@@ -780,7 +780,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar);
 
     if (!store.isOpen()) {
-        ImGui::TextColored(red, s.language.text("Не удалось открыть БД: %s"),
+        ImGui::TextColored(red, s.language.text("Failed to open the database: %s"),
                            store.lastError().c_str());
         ImGui::End();
         return;
@@ -815,12 +815,12 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     }
     if (!s.language_loaded) {
         s.language.discover(localization::defaultDirectory());
-        const std::string saved_language = store.getSetting("ui_language", "ru");
+        const std::string saved_language = store.getSetting("ui_language", "en");
         std::string language_error;
         if (!s.language.select(saved_language, language_error)) {
             store.addLog("settings", "Не удалось загрузить язык интерфейса «" + saved_language +
                                          "»: " + language_error, true);
-            s.language.select("ru", language_error);
+            s.language.select("en", language_error);
         }
         s.language_loaded = true;
     }
@@ -831,22 +831,22 @@ void Ui::draw(SnippetStore& store, bool& quit) {
 
     // --- Меню приложения; «О программе» всегда последним пунктом бара ---
     if (ImGui::BeginMenuBar()) {
-        if (ImGui::BeginMenu(s.language.text("Файл"))) {
-            if (ImGui::MenuItem(s.language.text("Новый сниппет"))) {
+        if (ImGui::BeginMenu(s.language.text("File"))) {
+            if (ImGui::MenuItem(s.language.text("New snippet"))) {
                 s.focus_new = true; // фокус на inline-строку добавления
             }
-            if (ImGui::MenuItem(s.language.text("Новая закладка..."))) {
+            if (ImGui::MenuItem(s.language.text("New bookmark..."))) {
                 openBookmarkForm(s, 1, 0, "");
             }
             ImGui::Separator();
-            if (ImGui::MenuItem(s.language.text("Экспорт в JSON..."))) {
+            if (ImGui::MenuItem(s.language.text("Export to JSON..."))) {
                 openTransferForm(s, 1);
             }
-            if (ImGui::MenuItem(s.language.text("Импорт из JSON..."))) {
+            if (ImGui::MenuItem(s.language.text("Import from JSON..."))) {
                 openTransferForm(s, 2);
             }
             ImGui::Separator();
-            if (ImGui::MenuItem(s.language.text("Выход"))) {
+            if (ImGui::MenuItem(s.language.text("Exit"))) {
                 if (s.appearance_dirty) {
                     appearance::save(store, s.look);
                     s.appearance_dirty = false;
@@ -855,8 +855,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             }
             ImGui::EndMenu();
         }
-        if (ImGui::BeginMenu(s.language.text("Настройки"))) {
-            if (ImGui::MenuItem(s.language.text("Внешний вид..."))) {
+        if (ImGui::BeginMenu(s.language.text("Settings"))) {
+            if (ImGui::MenuItem(s.language.text("Appearance..."))) {
                 s.settings_open = true;
             }
             ImGui::EndMenu();
@@ -867,7 +867,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, appearance::mix(bg, fg, 0.38f));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, appearance::mix(bg, fg, 0.42f));
         }
-        if (ImGui::Button(s.language.text("Поиск"))) {
+        if (ImGui::Button(s.language.text("Search"))) {
             s.search_open = !s.search_open;
             if (s.search_open) {
                 s.focus_search = true;
@@ -881,10 +881,10 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             ImGui::PopStyleColor(3);
         }
         ImGui::SameLine();
-        if (ImGui::BeginMenu(s.language.text("О программе"))) {
+        if (ImGui::BeginMenu(s.language.text("About"))) {
             ImGui::TextDisabled("snip 0.1.0");
             ImGui::Separator();
-            if (ImGui::MenuItem(s.language.text("Логи..."))) {
+            if (ImGui::MenuItem(s.language.text("Logs..."))) {
                 s.logs_open = true;
             }
             ImGui::EndMenu();
@@ -935,10 +935,10 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         }
         ImGui::PopStyleColor(3);
         if (ImGui::BeginPopupContextItem("##tabctx")) {
-            if (ImGui::MenuItem(s.language.text("Свойства…"))) {
+            if (ImGui::MenuItem(s.language.text("Properties…"))) {
                 openBookmarkForm(s, 2, b.id, b.name, b.color);
             }
-            if (ImGui::MenuItem(s.language.text("Удалить"))) {
+            if (ImGui::MenuItem(s.language.text("Delete"))) {
                 s.delete_bookmark_id = b.id;
                 s.delete_bookmark_name = b.name;
                 s.delete_bookmark_open = true;
@@ -950,7 +950,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     }
     if (s.trash_count > 0) {
         const std::string label =
-            std::string(s.language.text("Удалённые")) + " (" + std::to_string(s.trash_count) + ")";
+            std::string(s.language.text("Trash")) + " (" + std::to_string(s.trash_count) + ")";
         ImGui::PushStyleColor(ImGuiCol_Button, s.trash_selected ? ImVec4(0.55f, 0.20f, 0.20f, 1.0f)
                                                                 : ImVec4(0.28f, 0.14f, 0.14f, 1.0f));
         if (ImGui::Button(label.c_str()) && !s.trash_selected) {
@@ -967,7 +967,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         openBookmarkForm(s, 1, 0, "");
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", s.language.text("Новая закладка"));
+        ImGui::SetTooltip("%s", s.language.text("New bookmark"));
     }
     ImGui::EndChild();
     ImGui::PopStyleVar();
@@ -980,7 +980,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         }
         ImGui::SetNextItemWidth(std::max(80.0f, ImGui::GetContentRegionAvail().x -
                                                    ImGui::GetFrameHeight() - style.ItemSpacing.x));
-        if (ImGui::InputTextWithHint("##search", s.language.text("Поиск по названию и команде..."),
+        if (ImGui::InputTextWithHint("##search", s.language.text("Search by name and command..."),
                                      &s.search)) {
             s.dirty = true;
         }
@@ -1040,9 +1040,9 @@ void Ui::draw(SnippetStore& store, bool& quit) {
 
     if (s.trash_selected) {
         ImGui::TextDisabled("%s",
-                            s.language.text("Удалённые кирпичи — ПКМ для восстановления"));
+                            s.language.text("Deleted bricks — right-click to restore"));
         ImGui::SameLine();
-        if (ImGui::Button(s.language.text("Очистить удалённые…"))) {
+        if (ImGui::Button(s.language.text("Purge deleted…"))) {
             s.purge_confirm_open = true;
         }
     }
@@ -1058,10 +1058,10 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     }
     if (s.view_mode == "free" && !s.trash_selected && s.selected_bricks.size() >= 2) {
         static constexpr std::array<std::pair<const char*, BrickAlignment>, 6> kAlign{{
-            {"Лев", BrickAlignment::Left}, {"Центр", BrickAlignment::HCenter},
-            {"Прав", BrickAlignment::Right}, {"Верх", BrickAlignment::Top},
-            {"Середина", BrickAlignment::VCenter}, {"Низ", BrickAlignment::Bottom}}};
-        ImGui::TextDisabled("%s", s.language.text("Выравнивание:"));
+            {"Left", BrickAlignment::Left}, {"Center", BrickAlignment::HCenter},
+            {"Right", BrickAlignment::Right}, {"Top", BrickAlignment::Top},
+            {"Middle", BrickAlignment::VCenter}, {"Bottom", BrickAlignment::Bottom}}};
+        ImGui::TextDisabled("%s", s.language.text("Align:"));
         for (const auto& [label, alignment] : kAlign) {
             ImGui::SameLine();
             if (!ImGui::Button(s.language.text(label))) {
@@ -1149,8 +1149,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         if (s.list.empty()) {
             ImGui::TextDisabled(
                 "%s", s.language.text(!s.search.empty()
-                                          ? "Ничего не найдено."
-                                          : "В этой закладке пока нет кирпичей."));
+                                          ? "Nothing found."
+                                          : "This bookmark has no bricks yet."));
         } else {
             ImVec2 max_extent(0.0f, 0.0f);
             for (const ui_detail::BrickRow& row : s.list) {
@@ -1252,8 +1252,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     if (s.list.empty()) {
         ImGui::TextDisabled(
             "%s", s.language.text(!s.search.empty()
-                                      ? "Ничего не найдено."
-                                      : "В этой закладке пока нет сниппетов — введите строку ниже."));
+                                      ? "Nothing found."
+                                      : "This bookmark has no snippets yet — type below to add one."));
     }
 
     const float pad_x = style.FramePadding.x * 1.5f;
@@ -1278,7 +1278,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
 
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + row.depth * 22.0f);
         const std::string title =
-            snippet != nullptr ? snippet->title : s.language.text("Пустой кирпич");
+            snippet != nullptr ? snippet->title : s.language.text("Empty brick");
         const std::string preview = snippet != nullptr
                                         ? snippet->body.substr(0, snippet->body.find('\n'))
                                         : std::string();
@@ -1432,7 +1432,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     }
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::InputTextWithHint("##new_snippet",
-                                 s.language.text("Новый сниппет: название или команда, Enter — добавить"),
+                                 s.language.text("New snippet: name or command, Enter to add"),
                                  &s.new_text,
                                  ImGuiInputTextFlags_EnterReturnsTrue)) {
         const std::string command = strutil::trim(s.new_text);
@@ -1477,22 +1477,22 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 28.0f, ImGui::GetFontSize() * 22.0f),
                                  ImGuiCond_Appearing);
         bool open = true;
-        if (ImGui::Begin((std::string(s.language.text("Редактирование сниппета")) + "##edit").c_str(),
+        if (ImGui::Begin((std::string(s.language.text("Edit snippet")) + "##edit").c_str(),
                          &open,
                          ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
             if (escapePressed()) {
                 open = false;
             }
-            ImGui::InputText(s.language.text("Название"), &s.title);
-            ImGui::InputTextMultiline(s.language.text("Команда"), &s.body,
+            ImGui::InputText(s.language.text("Name"), &s.title);
+            ImGui::InputTextMultiline(s.language.text("Command"), &s.body,
                                       ImVec2(-FLT_MIN, ImGui::GetTextLineHeightWithSpacing() * 6.0f));
-            ImGui::InputTextWithHint(s.language.text("Теги"),
-                                     s.language.text("через запятую: linux, git"), &s.tags);
+            ImGui::InputTextWithHint(s.language.text("Tags"),
+                                     s.language.text("comma-separated: linux, git"), &s.tags);
             if (!s.form_error.empty()) {
                 ImGui::TextColored(red, "%s", s.form_error.c_str());
             }
             ImGui::Spacing();
-            if (ImGui::Button(s.language.text("Сохранить"))) {
+            if (ImGui::Button(s.language.text("Save"))) {
                 const std::string new_title = s.title;
                 if (store.update(s.edit_id, s.title, s.body, parseTags(s.tags.c_str()))) {
                     store.addLog("update", "Изменён сниппет «" + new_title + "» (#" +
@@ -1506,7 +1506,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 }
             }
             ImGui::SameLine();
-            if (ImGui::Button(s.language.text("Отмена"))) {
+            if (ImGui::Button(s.language.text("Cancel"))) {
                 open = false;
             }
         }
@@ -1521,7 +1521,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     if (s.delete_open) {
         ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         bool open = true;
-        if (ImGui::Begin((std::string(s.language.text("Удалить сниппет?")) + "##delete_snippet").c_str(),
+        if (ImGui::Begin((std::string(s.language.text("Delete snippet?")) + "##delete_snippet").c_str(),
                          &open,
                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse |
                              ImGuiWindowFlags_NoSavedSettings)) {
@@ -1529,10 +1529,10 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 open = false;
             }
             ImGui::Text(s.language.text(
-                            "Удалить сниппет «%s» (#%d)?\nКирпич будет перемещён в «Удалённые»."),
+                            "Delete snippet “%s” (#%d)?\nThe brick will be moved to Trash."),
                         s.delete_title.c_str(), s.delete_id);
             ImGui::Spacing();
-            if (ImGui::Button(s.language.text("Удалить"))) {
+            if (ImGui::Button(s.language.text("Delete"))) {
                 const int id = s.delete_id;
                 const std::string title = s.delete_title;
                 if (store.remove(id)) {
@@ -1547,7 +1547,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 open = false;
             }
             ImGui::SameLine();
-            if (ImGui::Button(s.language.text("Отмена"))) {
+            if (ImGui::Button(s.language.text("Cancel"))) {
                 open = false;
             }
         }
@@ -1563,7 +1563,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     if (s.bookmark_form_open) {
         ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         bool open = true;
-        if (ImGui::Begin((std::string(s.language.text("Свойства закладки")) + "##bookmark").c_str(),
+        if (ImGui::Begin((std::string(s.language.text("Bookmark properties")) + "##bookmark").c_str(),
                          &open,
                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse |
                              ImGuiWindowFlags_NoSavedSettings)) {
@@ -1571,16 +1571,16 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 open = false;
             }
             ImGui::TextUnformatted(
-                s.language.text(s.bookmark_mode == 1 ? "Новая закладка" : "Название и цвет"));
+                s.language.text(s.bookmark_mode == 1 ? "New bookmark" : "Name and color"));
             ImGui::Separator();
             ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16.0f);
-            ImGui::InputText(s.language.text("Название"), &s.bookmark_name);
-            ImGui::ColorEdit3(s.language.text("Цвет закладки"), s.bookmark_color.data());
+            ImGui::InputText(s.language.text("Name"), &s.bookmark_name);
+            ImGui::ColorEdit3(s.language.text("Bookmark color"), s.bookmark_color.data());
             if (!s.bookmark_error.empty()) {
                 ImGui::TextColored(red, "%s", s.bookmark_error.c_str());
             }
             ImGui::Spacing();
-            if (ImGui::Button(s.language.text("Сохранить"))) {
+            if (ImGui::Button(s.language.text("Save"))) {
                 const std::string name = s.bookmark_name;
                 const std::uint32_t color = rgbToColor(s.bookmark_color);
                 bool ok = false;
@@ -1620,7 +1620,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 }
             }
             ImGui::SameLine();
-            if (ImGui::Button(s.language.text("Отмена"))) {
+            if (ImGui::Button(s.language.text("Cancel"))) {
                 open = false;
             }
         }
@@ -1635,7 +1635,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     if (s.delete_bookmark_open) {
         ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         bool open = true;
-        if (ImGui::Begin((std::string(s.language.text("Удалить закладку?")) + "##delete_bookmark").c_str(),
+        if (ImGui::Begin((std::string(s.language.text("Delete bookmark?")) + "##delete_bookmark").c_str(),
                          &open,
                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse |
                              ImGuiWindowFlags_NoSavedSettings)) {
@@ -1643,10 +1643,10 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 open = false;
             }
             ImGui::Text(s.language.text(
-                            "Удалить закладку «%s»?\nЗакладка и её кирпичи будут помещены в «Удалённые»."),
+                            "Delete bookmark “%s”?\nThe bookmark and its bricks will be moved to Trash."),
                         s.delete_bookmark_name.c_str());
             ImGui::Spacing();
-            if (ImGui::Button(s.language.text("Удалить"))) {
+            if (ImGui::Button(s.language.text("Delete"))) {
                 const int id = s.delete_bookmark_id;
                 const std::string name = s.delete_bookmark_name;
                 if (store.removeBookmark(id)) {
@@ -1661,7 +1661,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 open = false;
             }
             ImGui::SameLine();
-            if (ImGui::Button(s.language.text("Отмена"))) {
+            if (ImGui::Button(s.language.text("Cancel"))) {
                 open = false;
             }
         }
@@ -1677,7 +1677,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     if (s.purge_confirm_open) {
         ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         bool open = true;
-        if (ImGui::Begin((std::string(s.language.text("Очистить удалённые?")) + "##purge").c_str(),
+        if (ImGui::Begin((std::string(s.language.text("Purge deleted?")) + "##purge").c_str(),
                          &open,
                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse |
                              ImGuiWindowFlags_NoSavedSettings)) {
@@ -1685,9 +1685,9 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 open = false;
             }
             ImGui::TextUnformatted(s.language.text(
-                "Удалить все кирпичи из корзины без возможности восстановления?"));
+                "Permanently delete all bricks from the trash?"));
             ImGui::Spacing();
-            if (ImGui::Button(s.language.text("Очистить"))) {
+            if (ImGui::Button(s.language.text("Purge"))) {
                 if (store.purgeTrash()) {
                     store.addLog("trash", "Корзина очищена");
                     s.trash_selected = false;
@@ -1700,7 +1700,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 }
             }
             ImGui::SameLine();
-            if (ImGui::Button(s.language.text("Отмена"))) {
+            if (ImGui::Button(s.language.text("Cancel"))) {
                 open = false;
             }
             if (!s.general_error.empty()) {
@@ -1718,23 +1718,29 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     if (s.brick_props_open) {
         ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         bool open = true;
-        if (ImGui::Begin((std::string(s.language.text("Свойства кирпича")) + "##brick_props").c_str(),
+        if (ImGui::Begin((std::string(s.language.text("Brick properties")) + "##brick_props").c_str(),
                          &open,
                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse |
                              ImGuiWindowFlags_NoSavedSettings)) {
             if (escapePressed()) {
                 open = false;
             }
-            ImGui::ColorEdit3(s.language.text("Цвет"), s.brick_color.data());
-            ImGui::SliderInt(s.language.text("Скругление"), &s.brick_radius, 0, kBrickMaxRadius,
+            ImGui::ColorEdit3(s.language.text("Color"), s.brick_color.data());
+            ImGui::SliderInt(s.language.text("Corner radius"), &s.brick_radius, 0, kBrickMaxRadius,
                              "%d px");
-            ImGui::InputTextMultiline(s.language.text("Комментарий"), &s.brick_comment,
+            ImGui::InputTextMultiline(s.language.text("Comment"), &s.brick_comment,
                                       ImVec2(ImGui::GetFontSize() * 26.0f, ImGui::GetTextLineHeight() * 5.0f));
-            ImGui::InputText(s.language.text("Разделитель команд"), &s.brick_command_separator);
-            ImGui::TextDisabled("%s", s.language.text("Между командами группы; по умолчанию пробел"));
-            ImGui::TextUnformatted(s.language.text("Пресеты:"));
+            ImGui::Spacing();
+            ImGui::SeparatorText(s.language.text("Command separator"));
+            ImGui::TextWrapped("%s", s.language.text("Between commands in a group; space by default"));
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::InputTextWithHint("##command_separator", s.language.text("Space"),
+                                     &s.brick_command_separator);
+            const std::string separator_sample = "cmd1" + s.brick_command_separator + "cmd2";
+            ImGui::TextDisabled("%s", separator_sample.c_str());
+            ImGui::TextUnformatted(s.language.text("Without spaces:"));
             ImGui::SameLine();
-            if (ImGui::SmallButton(s.language.text("Пробел"))) {
+            if (ImGui::SmallButton(s.language.text("Space"))) {
                 s.brick_command_separator = " ";
             }
             for (const char* preset : {"&&", "||", "|", ";"}) {
@@ -1743,14 +1749,26 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                     s.brick_command_separator = preset;
                 }
             }
+            ImGui::TextUnformatted(s.language.text("With spaces:"));
+            ImGui::SameLine();
+            bool first_spaced_preset = true;
+            for (const char* preset : {" && ", " || ", " | ", "; "}) {
+                if (!first_spaced_preset) {
+                    ImGui::SameLine();
+                }
+                first_spaced_preset = false;
+                if (ImGui::SmallButton(preset)) {
+                    s.brick_command_separator = preset;
+                }
+            }
             if (!s.brick_error.empty()) {
                 ImGui::TextColored(red, "%s", s.brick_error.c_str());
             }
             ImGui::Spacing();
-            if (ImGui::Button(s.language.text("Сохранить"))) {
+            if (ImGui::Button(s.language.text("Save"))) {
                 const BrickStyle brick_style{rgbToColor(s.brick_color), s.brick_radius, s.brick_comment};
                 if (s.brick_command_separator.empty()) {
-                    s.brick_error = s.language.text("Разделитель команд не может быть пустым");
+                    s.brick_error = s.language.text("Command separator cannot be empty");
                 } else if (store.setBrickProperties(s.brick_props_id, brick_style,
                                                     s.brick_command_separator)) {
                     store.addLog("update", "Изменены свойства кирпича #" +
@@ -1764,7 +1782,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 }
             }
             ImGui::SameLine();
-            if (ImGui::Button(s.language.text("Отмена"))) {
+            if (ImGui::Button(s.language.text("Cancel"))) {
                 open = false;
             }
         }
@@ -1781,15 +1799,15 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 32.0f, ImGui::GetFontSize() * 23.0f),
                                  ImGuiCond_Appearing);
         bool open = true;
-        if (ImGui::Begin((std::string(s.language.text("Настройки")) + "##settings").c_str(), &open,
+        if (ImGui::Begin((std::string(s.language.text("Settings")) + "##settings").c_str(), &open,
                          ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
             if (escapePressed()) {
                 open = false;
             }
-            ImGui::TextUnformatted(s.language.text("Отображение"));
+            ImGui::TextUnformatted(s.language.text("View"));
             ImGui::Separator();
             const bool free_mode = s.view_mode == "free";
-            if (ImGui::RadioButton(s.language.text("Вертикальный список"), !free_mode) && free_mode) {
+            if (ImGui::RadioButton(s.language.text("Vertical list"), !free_mode) && free_mode) {
                 s.view_mode = "vertical";
                 s.press.cancel();
                 s.select_drag.cancel();
@@ -1801,7 +1819,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 s.dirty = true;
             }
             ImGui::SameLine();
-            if (ImGui::RadioButton(s.language.text("Свободный холст"), free_mode) && !free_mode) {
+            if (ImGui::RadioButton(s.language.text("Free canvas"), free_mode) && !free_mode) {
                 s.view_mode = "free";
                 s.press.cancel();
                 s.select_drag.cancel();
@@ -1813,7 +1831,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 s.dirty = true;
             }
             ImGui::Spacing();
-            ImGui::TextUnformatted(s.language.text("Язык"));
+            ImGui::TextUnformatted(s.language.text("Language"));
             ImGui::Separator();
             const localization::Language* current_language = nullptr;
             for (const localization::Language& language : s.language.languages()) {
@@ -1824,7 +1842,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             }
             const std::string preview =
                 current_language != nullptr ? current_language->name : s.language.code();
-            ImGui::TextUnformatted(s.language.text("Язык интерфейса"));
+            ImGui::TextUnformatted(s.language.text("Interface language"));
             ImGui::SetNextItemWidth(-FLT_MIN);
             if (ImGui::BeginCombo("##language", preview.c_str())) {
                 for (const localization::Language& language : s.language.languages()) {
@@ -1851,10 +1869,10 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 ImGui::TextColored(red, "%s", s.language_error.c_str());
             }
             ImGui::Spacing();
-            ImGui::TextUnformatted(s.language.text("Управление"));
+            ImGui::TextUnformatted(s.language.text("Controls"));
             ImGui::Separator();
             const bool select_first = s.interaction_mode == "select_first";
-            if (ImGui::RadioButton(s.language.text("Клик копирует, удержание двигает"),
+            if (ImGui::RadioButton(s.language.text("Click copies, hold moves"),
                                    !select_first) &&
                 select_first) {
                 s.interaction_mode = "copy_on_click";
@@ -1867,7 +1885,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 store.addLog("settings", "Режим управления: копирование кликом");
             }
             ImGui::SameLine();
-            if (ImGui::RadioButton(s.language.text("Клик выделяет, двойной копирует"),
+            if (ImGui::RadioButton(s.language.text("Click selects, double-click copies"),
                                    select_first) &&
                 !select_first) {
                 s.interaction_mode = "select_first";
@@ -1881,8 +1899,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             }
             ImGui::Spacing();
             ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
-            if (ImGui::SliderInt(s.language.text("Задержка перемещения"), &s.move_delay_ms,
-                                 100, 1000, s.language.text("%d мс"))) {
+            if (ImGui::SliderInt(s.language.text("Move delay"), &s.move_delay_ms,
+                                 100, 1000, s.language.text("%d ms"))) {
                 s.press.setLongPressSeconds(static_cast<float>(s.move_delay_ms) / 1000.0f);
                 store.setSetting("move_delay_ms", std::to_string(s.move_delay_ms));
             }
@@ -1891,20 +1909,20 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                                              std::to_string(s.move_delay_ms) + " мс");
             }
             ImGui::Spacing();
-            ImGui::TextUnformatted(s.language.text("Внешний вид"));
+            ImGui::TextUnformatted(s.language.text("Appearance"));
             ImGui::Separator();
             bool changed = false;
-            changed |= ImGui::ColorEdit3(s.language.text("Цвет фона"), s.look.bg);
-            changed |= ImGui::ColorEdit3(s.language.text("Цвет шрифта"), s.look.text);
-            changed |= ImGui::SliderInt(s.language.text("Размер шрифта"), &s.look.fontSize, 12,
+            changed |= ImGui::ColorEdit3(s.language.text("Background color"), s.look.bg);
+            changed |= ImGui::ColorEdit3(s.language.text("Text color"), s.look.text);
+            changed |= ImGui::SliderInt(s.language.text("Font size"), &s.look.fontSize, 12,
                                         40, "%d px");
             ImGui::Spacing();
-            if (ImGui::Button(s.language.text("Сбросить"))) {
+            if (ImGui::Button(s.language.text("Reset"))) {
                 s.look = appearance::Settings{};
                 changed = true;
             }
             ImGui::SameLine();
-            if (ImGui::Button(s.language.text("Закрыть"))) {
+            if (ImGui::Button(s.language.text("Close"))) {
                 open = false;
             }
             if (changed) {
@@ -1936,7 +1954,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                                  ImGuiCond_Appearing);
         bool open = true;
         const std::string transfer_title =
-            std::string(s.language.text(is_export ? "Экспорт сниппетов" : "Импорт сниппетов")) +
+            std::string(s.language.text(is_export ? "Export snippets" : "Import snippets")) +
             "##transfer";
         if (ImGui::Begin(transfer_title.c_str(),
                          &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
@@ -1944,21 +1962,21 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 open = false;
             }
             ImGui::TextUnformatted(s.language.text(
-                is_export ? "Файл JSON для экспорта:" : "Файл JSON для импорта:"));
+                is_export ? "JSON file to export:" : "JSON file to import:"));
             ImGui::SetNextItemWidth(-FLT_MIN);
             ImGui::InputText("##transfer_path", &s.transfer_path);
             ImGui::Spacing();
 
-            if (ImGui::Button(s.language.text(is_export ? "Экспортировать" : "Импортировать"))) {
+            if (ImGui::Button(s.language.text(is_export ? "Export" : "Import"))) {
                 const std::string path = strutil::trim(s.transfer_path);
                 if (path.empty()) {
-                    s.transfer_result = s.language.text("Укажите путь к файлу");
+                    s.transfer_result = s.language.text("Enter a file path");
                     s.transfer_error = true;
                 } else if (is_export) {
                     const transfer::ExportResult result = transfer::exportJson(store, path);
                     if (result.ok) {
                         s.transfer_result =
-                            std::string(s.language.text("Экспортировано сниппетов: ")) +
+                            std::string(s.language.text("Snippets exported: ")) +
                             std::to_string(result.count) + "\n" + path;
                         s.transfer_error = false;
                         store.addLog("transfer", "Экспорт JSON: " + std::to_string(result.count) +
@@ -1973,11 +1991,11 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                     const transfer::ImportResult result = transfer::importJson(store, path);
                     if (result.ok) {
                         s.transfer_result =
-                            std::string(s.language.text("Добавлено сниппетов: ")) +
+                            std::string(s.language.text("Snippets added: ")) +
                             std::to_string(result.added) +
-                            s.language.text("\nПропущено (уже есть/некорректные): ") +
+                            s.language.text("\nSkipped (already present/invalid): ") +
                             std::to_string(result.skipped) +
-                            s.language.text("\nСоздано закладок: ") +
+                            s.language.text("\nBookmarks created: ") +
                             std::to_string(result.bookmarks_created) + "\n" + path;
                         s.transfer_error = false;
                         store.addLog("transfer", "Импорт JSON из " + path + ": добавлено=" +
@@ -1995,7 +2013,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 }
             }
             ImGui::SameLine();
-            if (ImGui::Button(s.language.text("Закрыть"))) {
+            if (ImGui::Button(s.language.text("Close"))) {
                 open = false;
             }
             if (!s.transfer_result.empty()) {

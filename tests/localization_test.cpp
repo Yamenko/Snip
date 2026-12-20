@@ -44,20 +44,24 @@ int main(int argc, char** argv) {
     CHECK(containsLanguage(catalog.languages(), "ru", "Русский"));
     CHECK(containsLanguage(catalog.languages(), "en", "English"));
 
-    std::string error;
-    CHECK(catalog.select("en", error));
+    // Английский — базовый язык и fallback до выбора перевода.
     CHECK(catalog.code() == "en");
-    CHECK(std::strcmp(catalog.text("Файл"), "File") == 0);
-    CHECK(std::strcmp(catalog.text("Свойства…"), "Properties…") == 0);
-    CHECK(std::string_view(catalog.text("Удалить закладку «%s»?\nЗакладка и её кирпичи будут помещены в «Удалённые»."))
-              .find('\n') != std::string_view::npos);
-    CHECK(std::strcmp(catalog.text("Неизвестная строка"), "Неизвестная строка") == 0);
+    CHECK(std::strcmp(catalog.text("File"), "File") == 0);
 
-    // Ошибка выбора не должна сбрасывать уже загруженный язык.
+    std::string error;
+    CHECK(catalog.select("ru", error));
+    CHECK(catalog.code() == "ru");
+    CHECK(std::strcmp(catalog.text("File"), "Файл") == 0);
+    CHECK(std::strcmp(catalog.text("Settings"), "Настройки") == 0);
+    CHECK(std::strcmp(catalog.text("Unknown source string"), "Unknown source string") == 0);
+
+    // Ошибка выбора не должна сбрасывать уже загруженный перевод.
     CHECK(!catalog.select("missing", error));
     CHECK(!error.empty());
-    CHECK(catalog.code() == "en");
-    CHECK(std::strcmp(catalog.text("Настройки"), "Settings") == 0);
+    CHECK(catalog.code() == "ru");
+    CHECK(std::strcmp(catalog.text("File"), "Файл") == 0);
+    CHECK(catalog.select("en", error));
+    CHECK(std::strcmp(catalog.text("File"), "File") == 0);
 
     // Новый язык добавляется отдельным файлом и находится без пересборки.
     const fs::path temp_dir = fs::temp_directory_path() / "snip_localization_test";
@@ -66,14 +70,14 @@ int main(int argc, char** argv) {
     fs::create_directories(temp_dir, ec);
     {
         std::ofstream file(temp_dir / "xx.json", std::ios::binary | std::ios::trunc);
-        file << "\xEF\xBB\xBF" << R"({"language":"Test language","strings":{"Файл":"Datei","Настройки":"Einstellungen"}})";
+        file << "\xEF\xBB\xBF" << R"({"language":"Test language","strings":{"File":"Datei","Settings":"Einstellungen"}})";
     }
     localization::Catalog added;
     added.discover(temp_dir);
     CHECK(containsLanguage(added.languages(), "xx", "Test language"));
     CHECK(added.select("xx", error));
-    CHECK(std::strcmp(added.text("Файл"), "Datei") == 0);
-    CHECK(std::strcmp(added.text("Выход"), "Выход") == 0); // нет перевода — исходная строка
+    CHECK(std::strcmp(added.text("File"), "Datei") == 0);
+    CHECK(std::strcmp(added.text("Exit"), "Exit") == 0); // нет перевода — английский оригинал
     fs::remove_all(temp_dir, ec);
 
     if (failures == 0) {

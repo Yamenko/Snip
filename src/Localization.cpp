@@ -360,11 +360,11 @@ void Catalog::discover(const std::filesystem::path& directory) {
             it.increment(ec);
         }
     }
-    const auto has_russian = std::any_of(
+    const auto has_english = std::any_of(
         languages_.begin(), languages_.end(),
-        [](const Language& language) { return language.code == "ru"; });
-    if (!has_russian) {
-        languages_.push_back({"ru", "Русский", {}});
+        [](const Language& language) { return language.code == "en"; });
+    if (!has_english) {
+        languages_.push_back({"en", "English", {}});
     }
     std::sort(languages_.begin(), languages_.end(),
               [](const Language& a, const Language& b) {

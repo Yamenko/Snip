@@ -12,14 +12,14 @@ namespace localization {
 struct Language {
     std::string code;                 // имя файла без расширения: ru, en, ...
     std::string name;                 // самоназвание языка из поля "language"
-    std::filesystem::path file;       // пусто для встроенного fallback-русского
+    std::filesystem::path file;       // пусто для встроенного fallback-английского
 };
 
-// Набор языков из каталога. Ключи файла — исходные строки интерфейса;
-// отсутствующий перевод приводит к показу исходной строки.
+// Набор языков из каталога. Ключи файла — английские исходные строки;
+// отсутствующий перевод приводит к показу английской исходной строки.
 class Catalog final {
 public:
-    // Сканирует <directory>/*.json. Всегда оставляет доступным русский fallback.
+    // Сканирует <directory>/*.json. Всегда оставляет доступным английский fallback.
     void discover(const std::filesystem::path& directory);
     // Загружает перевод. При ошибке текущий язык и его строки не меняются.
     bool select(const std::string& language_code, std::string& error);
@@ -30,7 +30,7 @@ public:
 
 private:
     std::vector<Language> languages_;
-    std::string current_code_ = "ru";
+    std::string current_code_ = "en";
     std::map<std::string, std::string, std::less<>> strings_;
 };
 

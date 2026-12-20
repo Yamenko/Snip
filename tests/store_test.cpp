@@ -90,7 +90,7 @@ int main() {
         CHECK(store.isOpen());
         std::vector<Bookmark> bookmarks = store.getBookmarks();
         CHECK(bookmarks.size() == 1);
-        CHECK(!bookmarks.empty() && bookmarks[0].name == "Общие");
+        CHECK(!bookmarks.empty() && bookmarks[0].name == "General");
         CHECK(!bookmarks.empty() && bookmarks[0].color == 0 && bookmarks[0].deleted_at == 0);
         const int general = bookmarks.empty() ? 0 : bookmarks[0].id;
 

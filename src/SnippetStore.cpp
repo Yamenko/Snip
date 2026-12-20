@@ -404,7 +404,7 @@ bool SnippetStore::init(const std::string& db_path) {
             bookmark_count = sqlite3_column_int(count.s, 0);
         }
         if (bookmark_count == 0 &&
-            !exec("INSERT INTO bookmarks(name, position) VALUES ('Общие', 0);")) {
+            !exec("INSERT INTO bookmarks(name, position) VALUES ('General', 0);")) {
             return false;
         }
         return exec("PRAGMA user_version = 2;");
