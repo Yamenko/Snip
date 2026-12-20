@@ -296,3 +296,16 @@ std::optional<BrickDropLayout> planDropWithPush(const std::vector<Brick>& roots,
     }
     return layout;
 }
+
+BrickGeometry resizeBottomRight(const BrickGeometry& start, float dx, float dy, float cell,
+                                int bounds_width, int bounds_height) {
+    const float safe_cell = cell > 0.0f ? cell : static_cast<float>(kBrickCell);
+    BrickGeometry result = start;
+    const int delta_w = static_cast<int>(std::lround(dx / safe_cell));
+    const int delta_h = static_cast<int>(std::lround(dy / safe_cell));
+    result.width = std::clamp(start.width + delta_w, kBrickMinWidth,
+                              std::max(kBrickMinWidth, bounds_width - start.x));
+    result.height = std::clamp(start.height + delta_h, kBrickMinHeight,
+                               std::max(kBrickMinHeight, bounds_height - start.y));
+    return result;
+}

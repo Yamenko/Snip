@@ -101,3 +101,6 @@ struct BrickDropLayout {
 // Сдвигает пересекающихся соседей и возвращает изменения для атомарного сохранения.
 std::optional<BrickDropLayout> planDropWithPush(const std::vector<Brick>& roots,
                                                 int dragged_id, const BrickDropPlan& plan);
+// Размер за нижний правый угол: шаг клетки, минимум и границы родителя.
+BrickGeometry resizeBottomRight(const BrickGeometry& start, float dx, float dy, float cell,
+                                int bounds_width, int bounds_height);

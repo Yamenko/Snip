@@ -144,6 +144,12 @@ int main() {
     CHECK(layout.has_value() && layout->sibling_updates.size() == 1);
     CHECK(layout.has_value() && layout->sibling_updates[0].id == 30 &&
           layout->sibling_updates[0].geometry.y == 6);
+    BrickGeometry resized = resizeBottomRight({2, 3, 8, 4}, 33.0f, 21.0f, 10.0f, 20, 15);
+    CHECK(resized.x == 2 && resized.y == 3 && resized.width == 11 && resized.height == 6);
+    resized = resizeBottomRight({2, 3, 8, 4}, -100.0f, -100.0f, 10.0f, 20, 15);
+    CHECK(resized.width == kBrickMinWidth && resized.height == kBrickMinHeight);
+    resized = resizeBottomRight({2, 3, 8, 4}, 1000.0f, 1000.0f, 10.0f, 20, 15);
+    CHECK(resized.width == 18 && resized.height == 12);
 
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);
