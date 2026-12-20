@@ -18,6 +18,10 @@ struct GestureEvent {
     float y = 0.0f;
 };
 
+// Индекс перемещаемого элемента после извлечения из списка. insert_before_index —
+// позиция вставки в исходном списке (0..size), source_index — индекс до извлечения.
+int reorderIndexAfterRemoval(int source_index, int insert_before_index);
+
 // Чистая state machine без зависимости от ImGui: время и координаты передаёт UI.
 class PressGesture final {
 public:

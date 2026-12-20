@@ -176,6 +176,12 @@ int main() {
     drag.press(52, 1.0f, 1.0f);
     CHECK(drag.cancel().action == GestureAction::Cancel);
 
+    CHECK(reorderIndexAfterRemoval(0, 3) == 2);
+    CHECK(reorderIndexAfterRemoval(2, 0) == 0);
+    CHECK(reorderIndexAfterRemoval(1, 1) == 1);
+    CHECK(reorderIndexAfterRemoval(1, 2) == 1);
+    CHECK(reorderIndexAfterRemoval(3, 4) == 3);
+
     BrickGeometry parent_box{4, 5, 8, 4};
     parent_box = requiredParentGeometry(parent_box, {{1, 1, 8, 4}, {6, 5, 8, 4}});
     CHECK(parent_box.width == 16 && parent_box.height == 11);

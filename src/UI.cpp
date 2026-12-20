@@ -117,9 +117,6 @@ namespace {
 
 using ui_detail::State;
 
-// Тип payload для drag-and-drop сниппетов (перетаскивание меняет порядок).
-constexpr const char* kSnippetDragType = "SNIP_SNIPPET";
-
 // Закрытие окна по Esc: срабатывает только для окна, находящегося в фокусе.
 bool escapePressed() {
     return ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
@@ -280,6 +277,32 @@ std::vector<Brick> rootBricks(const State& s) {
         }
     }
     return roots;
+}
+
+struct VerticalRowSlot {
+    int brick_id = 0;
+    float top = 0.0f;
+    float bottom = 0.0f;
+    float left = 0.0f;
+    float right = 0.0f;
+};
+
+int verticalSourceIndex(const std::vector<VerticalRowSlot>& slots, int brick_id) {
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        if (slots[i].brick_id == brick_id) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+int verticalInsertionBefore(const std::vector<VerticalRowSlot>& slots, float mouse_y) {
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        if (mouse_y < (slots[i].top + slots[i].bottom) * 0.5f) {
+            return static_cast<int>(i);
+        }
+    }
+    return static_cast<int>(slots.size());
 }
 
 int dropCell(float screen_x, float canvas_origin, float grab_offset, float cell) {
@@ -1073,11 +1096,13 @@ void Ui::draw(SnippetStore& store, bool& quit) {
     const float spacing = style.ItemSpacing.x;
     const ImU32 col_dim = ImGui::GetColorU32(appearance::mix(fg, bg, 0.35f));
 
-    // Встроенный drag пока доступен только для плоского списка корней.
+    // Перестановка удержанием доступна для плоского списка корней.
     const bool only_roots = std::all_of(s.list.begin(), s.list.end(),
                                         [](const ui_detail::BrickRow& row) { return row.depth == 0; });
     const bool can_drag = s.search.empty() && only_roots && !s.trash_selected;
     int hovered_comment_id = 0;
+    std::vector<VerticalRowSlot> vertical_slots;
+    vertical_slots.reserve(s.list.size());
     for (std::size_t i = 0; i < s.list.size(); ++i) {
         const ui_detail::BrickRow row = s.list[i];
         const Brick& brick = row.brick;
@@ -1096,64 +1121,20 @@ void Ui::draw(SnippetStore& store, bool& quit) {
 
         const bool pressed = ImGui::InvisibleButton("##block", ImVec2(width, block_h));
         const bool hovered = ImGui::IsItemHovered();
-        if (pressed) {
-            if (!s.trash_selected) {
-                copyBrickToClipboard(store, row.root);
-                s.dirty = true;
+        if (can_drag) {
+            vertical_slots.push_back({brick.id, pos.y, pos.y + block_h, pos.x, pos.x + width});
+            if (hovered && ImGui::IsMouseClicked(0)) {
+                s.press.press(brick.id, ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y,
+                              ImGui::GetTime());
+                s.drag_brick_id = 0;
+                s.drag_plan = {};
             }
+        } else if (pressed && !s.trash_selected) {
+            copyBrickToClipboard(store, row.root);
+            s.dirty = true;
         }
 
         drawBrickContextMenu(store, s, brick, snippet, s.trash_selected);
-
-        // Drag-and-drop: источник и цель — блок; линия показывает, куда упадёт.
-        float indicator_y = -1.0f;
-        bool dropped_here = false;
-        if (can_drag) {
-            if (ImGui::BeginDragDropSource()) {
-                const int source_index = static_cast<int>(i);
-                ImGui::SetDragDropPayload(kSnippetDragType, &source_index, sizeof(source_index));
-                ImGui::TextUnformatted(title.c_str());
-                ImGui::EndDragDropSource();
-            }
-            if (ImGui::BeginDragDropTarget()) {
-                const ImGuiPayload* payload = ImGui::GetDragDropPayload();
-                if (payload != nullptr && payload->IsDataType(kSnippetDragType)) {
-                    const bool after = ImGui::GetIO().MousePos.y > pos.y + block_h * 0.5f;
-                    indicator_y = after ? pos.y + block_h - 1.0f : pos.y + 1.0f;
-                }
-                if (const ImGuiPayload* accepted = ImGui::AcceptDragDropPayload(kSnippetDragType)) {
-                    const int source_index = *static_cast<const int*>(accepted->Data);
-                    int target_index = static_cast<int>(i);
-                    if (ImGui::GetIO().MousePos.y > pos.y + block_h * 0.5f) {
-                        ++target_index;
-                    }
-                    if (source_index < target_index) {
-                        --target_index;
-                    }
-                    if (source_index != target_index && source_index >= 0 &&
-                        source_index < static_cast<int>(s.list.size())) {
-                        ui_detail::BrickRow moved = std::move(s.list[static_cast<std::size_t>(source_index)]);
-                        s.list.erase(s.list.begin() + source_index);
-                        s.list.insert(s.list.begin() + target_index, std::move(moved));
-                        std::vector<int> ids;
-                        ids.reserve(s.list.size());
-                        for (const ui_detail::BrickRow& item : s.list) {
-                            ids.push_back(item.brick.id);
-                        }
-                        if (store.reorderBricks(s.active_bookmark, 0, ids)) {
-                            store.addLog("reorder", "Изменён порядок кирпичей в закладке «" +
-                                                        std::string(activeBookmarkName(s)) + "»");
-                        } else {
-                            const std::string error = store.lastError();
-                            store.addLog("reorder", "Не удалось сохранить порядок сниппетов: " + error, true);
-                            s.dirty = true; // вернуть список к порядку, который реально сохранён
-                        }
-                        dropped_here = true;
-                    }
-                }
-                ImGui::EndDragDropTarget();
-            }
-        }
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 end(pos.x + width, pos.y + block_h);
@@ -1194,11 +1175,6 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         }
         dl->PopClipRect();
 
-        if (indicator_y >= 0.0f) {
-            dl->AddLine(ImVec2(pos.x, indicator_y), ImVec2(end.x, indicator_y),
-                        ImGui::GetColorU32(fg), 2.0f);
-        }
-
         if (hovered) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             if (showBrickTooltip(s, brick, snippet)) {
@@ -1206,8 +1182,70 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             }
         }
         ImGui::PopID();
-        if (dropped_here) {
-            break; // список изменился — остаток перерисуется в следующем кадре
+    }
+    if (can_drag) {
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        if (s.press.active()) {
+            if (!ImGui::GetIO().MouseDown[0]) {
+                const GestureEvent event = s.press.release(mouse.x, mouse.y, ImGui::GetTime());
+                if (event.action == GestureAction::Click) {
+                    for (const ui_detail::BrickRow& row : s.list) {
+                        if (row.brick.id == event.source_id) {
+                            copyBrickToClipboard(store, row.root);
+                            s.dirty = true;
+                            break;
+                        }
+                    }
+                } else if (event.action == GestureAction::DragEnd &&
+                           s.drag_brick_id > 0) {
+                    const int source_index =
+                        verticalSourceIndex(vertical_slots, s.drag_brick_id);
+                    const int target_index = reorderIndexAfterRemoval(
+                        source_index, verticalInsertionBefore(vertical_slots, event.y));
+                    if (source_index >= 0 && source_index != target_index &&
+                        target_index >= 0 &&
+                        target_index < static_cast<int>(vertical_slots.size())) {
+                        ui_detail::BrickRow moved =
+                            std::move(s.list[static_cast<std::size_t>(source_index)]);
+                        s.list.erase(s.list.begin() + source_index);
+                        s.list.insert(s.list.begin() + target_index, std::move(moved));
+                    }
+                    std::vector<int> ids;
+                    ids.reserve(s.list.size());
+                    for (const ui_detail::BrickRow& item : s.list) {
+                        ids.push_back(item.brick.id);
+                    }
+                    if (source_index >= 0 && source_index != target_index &&
+                        store.reorderBricks(s.active_bookmark, 0, ids)) {
+                        store.addLog("reorder", "Изменён порядок кирпичей в закладке «" +
+                                                    std::string(activeBookmarkName(s)) + "»");
+                    } else if (source_index >= 0 && source_index != target_index) {
+                        store.addLog("reorder", "Не удалось сохранить порядок кирпичей: " +
+                                                    store.lastError(), true);
+                    }
+                    s.dirty = true;
+                }
+                s.drag_brick_id = 0;
+                s.drag_plan = {};
+            } else {
+                const GestureEvent event = s.press.update(mouse.x, mouse.y, ImGui::GetTime());
+                if (event.action == GestureAction::DragStart) {
+                    s.drag_brick_id = event.source_id;
+                }
+            }
+        }
+        if (s.press.dragging() && s.drag_brick_id > 0 && !vertical_slots.empty()) {
+            const int before = verticalInsertionBefore(vertical_slots, mouse.y);
+            float line_y = vertical_slots.back().bottom + style.ItemSpacing.y * 0.5f;
+            if (before == 0) {
+                line_y = vertical_slots.front().top - style.ItemSpacing.y * 0.5f;
+            } else if (before < static_cast<int>(vertical_slots.size())) {
+                line_y = (vertical_slots[static_cast<std::size_t>(before - 1)].bottom +
+                          vertical_slots[static_cast<std::size_t>(before)].top) * 0.5f;
+            }
+            ImGui::GetWindowDrawList()->AddLine(
+                ImVec2(vertical_slots.front().left, line_y),
+                ImVec2(vertical_slots.front().right, line_y), ImGui::GetColorU32(fg), 2.0f);
         }
     }
     if (hovered_comment_id == 0) {

@@ -14,6 +14,17 @@ float distanceSquared(float ax, float ay, float bx, float by) {
 
 } // namespace
 
+int reorderIndexAfterRemoval(int source_index, int insert_before_index) {
+    if (source_index < 0) {
+        return insert_before_index;
+    }
+    int target = insert_before_index;
+    if (source_index < target) {
+        --target;
+    }
+    return target;
+}
+
 void PressGesture::press(int source_id, float x, float y, double time) {
     phase_ = Phase::Pressed;
     source_id_ = source_id;
