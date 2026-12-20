@@ -3,6 +3,8 @@
 
 #include "SnippetStore.h"
 
+#include "Text.h"
+
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -58,20 +60,11 @@ std::string text(sqlite3_stmt* stmt, int column) {
                : std::string();
 }
 
-std::string trim(const std::string& s) {
-    const auto begin = s.find_first_not_of(" \t\n\r\f\v");
-    if (begin == std::string::npos) {
-        return {};
-    }
-    const auto end = s.find_last_not_of(" \t\n\r\f\v");
-    return s.substr(begin, end - begin + 1);
-}
-
 // Нормализация тегов: trim, без пустых и дубликатов, порядок сохраняется.
 std::vector<std::string> normalizeTags(const std::vector<std::string>& tags) {
     std::vector<std::string> out;
     for (const std::string& raw : tags) {
-        std::string tag = trim(raw);
+        std::string tag = strutil::trim(raw);
         if (!tag.empty() && std::find(out.begin(), out.end(), tag) == out.end()) {
             out.push_back(std::move(tag));
         }
@@ -381,9 +374,16 @@ void SnippetStore::rollbackQuietly() {
     transaction_aborted_ = false;
 }
 
+bool SnippetStore::ensureOpen() {
+    if (db_ != nullptr) {
+        return true;
+    }
+    last_error_ = "Хранилище не инициализировано";
+    return false;
+}
+
 bool SnippetStore::beginWrite() {
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return false;
     }
     if (transaction_depth_ > 0 && transaction_aborted_) {
@@ -467,11 +467,10 @@ bool SnippetStore::saveTags(int snippet_id, const std::vector<std::string>& tags
 int SnippetStore::add(const std::string& title, const std::string& body,
                       const std::vector<std::string>& tags, int bookmark_id) {
     last_error_.clear();
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return -1;
     }
-    if (trim(title).empty() || body.empty()) {
+    if (strutil::trim(title).empty() || body.empty()) {
         last_error_ = "Название и тело команды не могут быть пустыми";
         return -1;
     }
@@ -526,11 +525,10 @@ int SnippetStore::add(const std::string& title, const std::string& body,
 bool SnippetStore::update(int id, const std::string& title, const std::string& body,
                           const std::vector<std::string>& tags) {
     last_error_.clear();
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return false;
     }
-    if (trim(title).empty() || body.empty()) {
+    if (strutil::trim(title).empty() || body.empty()) {
         last_error_ = "Название и тело команды не могут быть пустыми";
         return false;
     }
@@ -568,8 +566,7 @@ bool SnippetStore::update(int id, const std::string& title, const std::string& b
 
 bool SnippetStore::remove(int id) {
     last_error_.clear();
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return false;
     }
     if (!beginWrite()) {
@@ -602,8 +599,7 @@ bool SnippetStore::remove(int id) {
 
 bool SnippetStore::incrementUse(int id) {
     last_error_.clear();
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return false;
     }
     Stmt up(db_, "UPDATE snippets SET use_count = COALESCE(use_count, 0) + 1, last_used = ? "
@@ -622,8 +618,7 @@ bool SnippetStore::incrementUse(int id) {
 
 bool SnippetStore::addLog(const std::string& action, const std::string& message, bool is_error) {
     last_error_.clear();
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return false;
     }
     Stmt st(db_, "INSERT INTO logs(created_at, level, action, message, is_error) "
@@ -641,8 +636,7 @@ bool SnippetStore::addLog(const std::string& action, const std::string& message,
 
 int SnippetStore::countLogs(bool errors_only) {
     last_error_.clear();
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return 0;
     }
     Stmt st(db_, errors_only ? "SELECT COUNT(*) FROM logs WHERE is_error = 1;"
@@ -657,8 +651,7 @@ int SnippetStore::countLogs(bool errors_only) {
 std::vector<LogEntry> SnippetStore::getLogs(int offset, int limit, bool errors_only) {
     last_error_.clear();
     std::vector<LogEntry> out;
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return out;
     }
     if (offset < 0 || limit <= 0) {
@@ -694,8 +687,7 @@ std::vector<LogEntry> SnippetStore::getLogs(int offset, int limit, bool errors_o
 
 bool SnippetStore::setSetting(const std::string& key, const std::string& value) {
     last_error_.clear();
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return false;
     }
     Stmt st(db_, "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?);");
@@ -708,8 +700,7 @@ bool SnippetStore::setSetting(const std::string& key, const std::string& value) 
 
 std::string SnippetStore::getSetting(const std::string& key, const std::string& fallback) {
     last_error_.clear();
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return fallback;
     }
     Stmt st(db_, "SELECT value FROM settings WHERE key = ?;");
@@ -731,8 +722,7 @@ std::string SnippetStore::getSetting(const std::string& key, const std::string& 
 
 bool SnippetStore::reorderBookmark(int bookmark_id, const std::vector<int>& snippet_ids) {
     last_error_.clear();
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return false;
     }
     if (!beginWrite()) {
@@ -820,8 +810,7 @@ bool SnippetStore::reorderBookmark(int bookmark_id, const std::vector<int>& snip
 
 bool SnippetStore::linkBookmark(int bookmark_id, int snippet_id) {
     last_error_.clear();
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return false;
     }
     Stmt st(db_, "INSERT OR IGNORE INTO bookmark_snippets(bookmark_id, snippet_id, position) "
@@ -838,8 +827,7 @@ bool SnippetStore::linkBookmark(int bookmark_id, int snippet_id) {
 bool SnippetStore::setSnippetStats(int snippet_id, int use_count, std::int64_t created_at,
                                    std::int64_t last_used) {
     last_error_.clear();
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return false;
     }
     Stmt st(db_, "UPDATE snippets SET use_count = ?, created_at = ?, last_used = ? WHERE id = ?;");
@@ -860,8 +848,7 @@ bool SnippetStore::setSnippetStats(int snippet_id, int use_count, std::int64_t c
 std::vector<Bookmark> SnippetStore::getBookmarks() {
     last_error_.clear();
     std::vector<Bookmark> out;
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return out;
     }
     Stmt st(db_, "SELECT id, name FROM bookmarks ORDER BY position, id;");
@@ -882,11 +869,10 @@ std::vector<Bookmark> SnippetStore::getBookmarks() {
 
 int SnippetStore::addBookmark(const std::string& name) {
     last_error_.clear();
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return -1;
     }
-    const std::string clean = trim(name);
+    const std::string clean = strutil::trim(name);
     if (clean.empty()) {
         last_error_ = "Название закладки не может быть пустым";
         return -1;
@@ -925,11 +911,10 @@ int SnippetStore::addBookmark(const std::string& name) {
 
 bool SnippetStore::renameBookmark(int id, const std::string& name) {
     last_error_.clear();
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return false;
     }
-    const std::string clean = trim(name);
+    const std::string clean = strutil::trim(name);
     if (clean.empty()) {
         last_error_ = "Название закладки не может быть пустым";
         return false;
@@ -956,8 +941,7 @@ bool SnippetStore::renameBookmark(int id, const std::string& name) {
 
 bool SnippetStore::removeBookmark(int id) {
     last_error_.clear();
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return false;
     }
     if (!beginWrite()) {
@@ -1029,8 +1013,7 @@ std::vector<Snippet> SnippetStore::search(const std::string& query_text) {
 std::vector<Snippet> SnippetStore::query(const std::string& filter, int bookmark_id) {
     last_error_.clear();
     std::vector<Snippet> out;
-    if (db_ == nullptr) {
-        last_error_ = "Хранилище не инициализировано";
+    if (!ensureOpen()) {
         return out;
     }
 

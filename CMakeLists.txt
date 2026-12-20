@@ -69,7 +69,7 @@ target_link_libraries(snip_core PUBLIC sqlite3)
 
 add_executable(snip WIN32
     src/main.cpp
-    src/App.cpp
+    src/Gui.cpp
     src/Window.cpp
     src/Platform.cpp
     src/Appearance.cpp

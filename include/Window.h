@@ -1,10 +1,17 @@
-// snip — окно приложения и сохранение его геометрии в БД.
+// snip — оконная подсистема: GLFW, окно приложения и сохранение его геометрии.
 
 #pragma once
 
 #include "SnippetStore.h"
 
+#include <memory>
+#include <string>
+
 struct GLFWwindow;
+
+inline constexpr int kDefaultWindowWidth = 900;
+inline constexpr int kDefaultWindowHeight = 600;
+inline constexpr const char* kWindowTitle = "snip — snippet manager";
 
 struct WindowState {
     int x = 0;
@@ -15,15 +22,39 @@ struct WindowState {
     bool maximized = false;
 };
 
+// Владеет глобальной инициализацией GLFW: конструктор вызывает glfwInit(),
+// деструктор — glfwTerminate(). Должен жить дольше Window и GuiSession.
+class GlfwRuntime final {
+public:
+    GlfwRuntime();
+    ~GlfwRuntime();
+    GlfwRuntime(const GlfwRuntime&) = delete;
+    GlfwRuntime& operator=(const GlfwRuntime&) = delete;
+
+    bool ready() const noexcept { return ready_; }
+
+private:
+    bool ready_ = false;
+};
+
+// RAII-владелец GLFW-окна. Создаётся через create(), не копируется.
+class Window final {
+public:
+    static std::unique_ptr<Window> create(const WindowState& state, std::string& error);
+    ~Window();
+    Window(const Window&) = delete;
+    Window& operator=(const Window&) = delete;
+
+    GLFWwindow* handle() const noexcept { return handle_; }
+    static void pollEvents();
+    bool shouldClose() const noexcept;
+    float contentScale() const noexcept;
+    void saveState(SnippetStore& store) const;
+
+private:
+    explicit Window(GLFWwindow* handle) noexcept : handle_(handle) {}
+    GLFWwindow* handle_ = nullptr;
+};
+
 // Читает сохранённую геометрию (логические px) и переводит в физические под текущий DPI.
 WindowState loadWindowState(SnippetStore& store);
-
-// Выставляет хинты, создаёт окно, восстанавливает позицию/размер/развёрнутость,
-// делает контекст текущим и включает VSync. Возвращает nullptr при ошибке.
-GLFWwindow* createAppWindow(const WindowState& state);
-
-// Масштаб содержимого окна (DPI/96), 1.0 при неизвестном значении.
-float windowContentScale(GLFWwindow* window);
-
-// Сохраняет геометрию окна в settings и пишет запись в журнал.
-void saveWindowState(SnippetStore& store, GLFWwindow* window);

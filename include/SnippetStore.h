@@ -70,6 +70,7 @@ public:
     const std::string& lastError() const { return last_error_; }
 
 private:
+    bool ensureOpen();
     bool beginWrite();
     bool commitWrite();
     bool exec(const char* sql);

@@ -1,6 +1,6 @@
 // snip — файловые утилиты: UTF-8 пути данных и атомарная замена файла.
 
-#include "Platform.h"
+#include "FileSystem.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -16,9 +16,9 @@
 #include <filesystem>
 #include <system_error>
 
-namespace platform {
+namespace file {
 
-std::string defaultDbPath() {
+std::string defaultDatabasePath() {
     namespace fs = std::filesystem;
 #if defined(_WIN32)
     // SQLite и интерфейс работают с UTF-8, а среда Windows — с UTF-16.
@@ -43,7 +43,7 @@ std::string defaultDbPath() {
 #endif
 }
 
-bool replaceFileAtomically(const std::string& source, const std::string& target, std::string& error) {
+bool replaceAtomically(const std::string& source, const std::string& target, std::string& error) {
     namespace fs = std::filesystem;
     const fs::path source_path = fs::u8path(source);
     const fs::path target_path = fs::u8path(target);
@@ -64,4 +64,4 @@ bool replaceFileAtomically(const std::string& source, const std::string& target,
 #endif
 }
 
-} // namespace platform
+} // namespace file

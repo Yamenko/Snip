@@ -3,21 +3,15 @@
 #include "Appearance.h"
 
 #include "Platform.h"
+#include "Text.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cstdio>
 #include <filesystem>
 #include <string>
 
 namespace appearance {
 namespace {
-
-int parseInt(const std::string& value, int fallback) {
-    int result = 0;
-    const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), result);
-    return ec == std::errc() && end == value.data() + value.size() ? result : fallback;
-}
 
 float byteToFloat(int value) {
     return static_cast<float>(std::clamp(value, 0, 255)) / 255.0f;
@@ -46,7 +40,10 @@ Settings load(SnippetStore& store) {
     Settings s;
     loadColor(store, "ui_bg", s.bg);
     loadColor(store, "ui_text", s.text);
-    s.fontSize = std::clamp(parseInt(store.getSetting("ui_font_size", ""), s.fontSize), 12, 40);
+    int fontSize = s.fontSize;
+    if (strutil::parseInt(store.getSetting("ui_font_size", ""), fontSize)) {
+        s.fontSize = std::clamp(fontSize, 12, 40);
+    }
     return s;
 }
 

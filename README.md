@@ -129,24 +129,26 @@ Snip/
 ├── CMakeLists.txt
 ├── README.md
 ├── include/              # все заголовки
-│   ├── App.h             # int app::run()
 │   ├── Appearance.h      # цвета, размер шрифта, загрузка шрифта
-│   ├── LogsWindow.h      # окно журнала
-│   ├── Platform.h        # платформенные настройки/утилиты
+│   ├── FileSystem.h      # UTF-8 пути данных и атомарная замена файла
+│   ├── Gui.h             # GuiSession: контекст ImGui, бэкенды, кадр
+│   ├── LogsWindow.h      # класс окна журнала
+│   ├── Platform.h        # версия GLSL и пути шрифтов
 │   ├── Snippet.h         # Snippet, Bookmark, LogEntry
 │   ├── SnippetStore.h    # хранилище SQLite
+│   ├── Text.h            # общие trim/parseInt
 │   ├── Transfer.h        # экспорт/импорт JSON
-│   ├── UI.h              # drawUI(store, quit)
-│   └── Window.h          # окно и сохранение его геометрии
+│   ├── UI.h              # класс Ui (pimpl)
+│   └── Window.h          # GlfwRuntime, Window, WindowState
 ├── src/
-│   ├── main.cpp          # только int main() { return app::run(); }
-│   ├── App.cpp           # GLFW/ImGui, multi-viewport, главный цикл
-│   ├── Window.cpp        # создание окна, восстановление/сохранение геометрии
-│   ├── Platform.cpp      # GLFW/OpenGL/шрифты и DPI
+│   ├── main.cpp          # композиционный корень и главный цикл
+│   ├── Gui.cpp           # GuiSession: ImGui, DPI, отрисовка вьюпортов
+│   ├── Window.cpp        # GlfwRuntime/Window, геометрия, события GLFW
+│   ├── Platform.cpp      # GLSL и список платформенных шрифтов
 │   ├── FileSystem.cpp    # UTF-8 пути данных и атомарная замена файла
 │   ├── Appearance.cpp    # загрузка/сохранение/применение внешнего вида, шрифт
 │   ├── LogsWindow.cpp    # окно логов: фильтр, таблица, страницы
-│   ├── UI.cpp            # меню, закладки, поиск, блоки, диалоги
+│   ├── UI.cpp            # класс Ui: меню, закладки, поиск, блоки, диалоги
 │   ├── Transfer.cpp      # JSON: писатель, минимальный парсер, экспорт/импорт
 │   └── SnippetStore.cpp  # SQLite: сниппеты, теги, закладки, настройки, логи
 ├── tests/
@@ -183,7 +185,7 @@ Snip/
   `idx_logs_created(created_at DESC, id DESC)` — журнал событий для фильтрации
   (по ошибкам, действию, времени) и постраничного просмотра.
 
-- Путь к БД задаёт `platform::defaultDbPath()` (`src/FileSystem.cpp`):
+- Путь к БД задаёт `file::defaultDatabasePath()` (`src/FileSystem.cpp`):
   `$XDG_DATA_HOME/snip/snippets.db` или `~/.local/share/snip/snippets.db`
   (на Windows — `%LOCALAPPDATA%\snip\snippets.db`).
 - Теги нормализуются: обрезка пробелов, без пустых и дубликатов; при удалении/замене
@@ -193,13 +195,13 @@ Snip/
 
 ## Примечания
 
-- Проверки ОС (`_WIN32`, `__APPLE__`) собраны в `src/Platform.cpp` (хинты GLFW, версия
-  GLSL, список шрифтов, масштаб монитора) и `src/FileSystem.cpp` (UTF-8 пути данных,
-  атомарная замена файла). В остальном коде условной компиляции нет.
-  Поддержка Apple изолирована флагом `kApple` и при ненадобности удаляется в одном файле.
-- Точка входа `main.cpp` содержит только вызов `app::run()`; жизненный цикл, окно,
-  внешний вид, логи и UI разнесены по тематическим файлам (`App`, `Window`, `Appearance`,
-  `LogsWindow`, `UI`).
+- Проверки ОС (`_WIN32`, `__APPLE__`) собраны в `src/Platform.cpp` (версия GLSL и список
+  шрифтов), `src/Window.cpp` (хинты GLFW и настройки macOS) и `src/FileSystem.cpp`
+  (UTF-8 пути данных, атомарная замена файла). В остальном коде условной компиляции нет.
+- `main.cpp` — явный композиционный корень: инициализация GLFW, открытие хранилища,
+  создание окна, запуск `GuiSession`, главный цикл и сохранение состояния. Владельцы
+  ресурсов — RAII-классы `GlfwRuntime`, `Window`, `GuiSession`; `Ui` и `LogsWindow`
+  хранят состояние между кадрами в экземплярах, а не в статических переменных.
 - Подписи интерфейса русские, поэтому при старте подключается системный TTF с
   кириллицей (DejaVu Sans, Liberation Sans, Noto Sans, Segoe UI, Arial). Если шрифт
   не найден, остаётся встроенный шрифт ImGui (кириллица в нём не отображается).

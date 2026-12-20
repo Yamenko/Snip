@@ -1,9 +1,6 @@
-// snip — платформенные настройки окна, OpenGL и шрифтов.
-// Файловые утилиты с UTF-8 и атомарной заменой — в FileSystem.cpp.
+// snip — платформенные настройки OpenGL и шрифтов.
 
 #include "Platform.h"
-
-#include <GLFW/glfw3.h>
 
 namespace {
 
@@ -16,15 +13,6 @@ constexpr bool kApple = false;
 } // namespace
 
 namespace platform {
-
-void applyWindowHints() {
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    if constexpr (kApple) {
-        glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
-    }
-}
 
 const char* glslVersion() {
     return kApple ? "#version 150" : "#version 130";
@@ -40,16 +28,6 @@ const std::vector<const char*>& fontPaths() {
         "/System/Library/Fonts/Supplemental/Arial.ttf",
     };
     return kPaths;
-}
-
-float primaryContentScale() {
-    float sx = 1.0f;
-    float sy = 1.0f;
-    GLFWmonitor* monitor = glfwGetPrimaryMonitor();
-    if (monitor != nullptr) {
-        glfwGetMonitorContentScale(monitor, &sx, &sy);
-    }
-    return sx > 0.0f ? sx : 1.0f;
 }
 
 } // namespace platform

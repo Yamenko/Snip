@@ -2,7 +2,8 @@
 
 #include "Transfer.h"
 
-#include "Platform.h"
+#include "FileSystem.h"
+#include "Text.h"
 
 #include <algorithm>
 #include <charconv>
@@ -67,15 +68,6 @@ std::string quoteStrings(const std::vector<std::string>& items) {
     }
     out += "]";
     return out;
-}
-
-std::string trim(const std::string& text) {
-    const auto begin = text.find_first_not_of(" \t\n\r\f\v");
-    if (begin == std::string::npos) {
-        return {};
-    }
-    const auto end = text.find_last_not_of(" \t\n\r\f\v");
-    return text.substr(begin, end - begin + 1);
 }
 
 // --- Разбор JSON ------------------------------------------------------------------
@@ -555,7 +547,7 @@ ExportResult exportJson(SnippetStore& store, const std::string& path) try {
         return result;
     }
     std::string replace_error;
-    if (!platform::replaceFileAtomically(temporary.u8string(), target.u8string(), replace_error)) {
+    if (!file::replaceAtomically(temporary.u8string(), target.u8string(), replace_error)) {
         fs::remove(temporary, ec);
         result.error = "Не удалось заменить файл " + path + ": " + replace_error;
         return result;
@@ -656,7 +648,7 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
 
         auto ensureBookmark = [&](const std::string& raw_name, int& id) -> bool {
             id = 0;
-            const std::string name = trim(raw_name);
+            const std::string name = strutil::trim(raw_name);
             if (name.empty()) {
                 return true;
             }
@@ -718,7 +710,7 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
             }
             const std::string title = stringField(item, "title");
             const std::string body = stringField(item, "body");
-            if (trim(title).empty() || body.empty()) {
+            if (strutil::trim(title).empty() || body.empty()) {
                 ++result.skipped;
                 continue;
             }

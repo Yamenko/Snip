@@ -7,6 +7,7 @@
 
 #include "Appearance.h"
 #include "LogsWindow.h"
+#include "Text.h"
 #include "Transfer.h"
 
 #include "imgui.h"
@@ -19,13 +20,7 @@
 #include <utility>
 #include <vector>
 
-namespace {
-
-// Тип payload для drag-and-drop сниппетов (перетаскивание меняет порядок).
-constexpr const char* kSnippetDragType = "SNIP_SNIPPET";
-
-// --- Состояние UI между кадрами ---------------------------------------------------
-
+namespace ui_detail {
 struct State {
     std::string search;
     bool search_open = false;
@@ -67,6 +62,7 @@ struct State {
     appearance::Settings look;
 
     bool logs_open = false;
+    LogsWindow logs;
 
     // Окно экспорта/импорта JSON.
     bool transfer_open = false;
@@ -75,11 +71,14 @@ struct State {
     std::string transfer_result;
     bool transfer_error = false;
 };
+} // namespace ui_detail
 
-State& state() {
-    static State s;
-    return s;
-}
+namespace {
+
+using ui_detail::State;
+
+// Тип payload для drag-and-drop сниппетов (перетаскивание меняет порядок).
+constexpr const char* kSnippetDragType = "SNIP_SNIPPET";
 
 // Закрытие окна по Esc: срабатывает только для окна, находящегося в фокусе.
 bool escapePressed() {
@@ -87,17 +86,7 @@ bool escapePressed() {
            ImGui::IsKeyPressed(ImGuiKey_Escape);
 }
 
-std::string trim(const std::string& text) {
-    const auto begin = text.find_first_not_of(" \t\n\r\f\v");
-    if (begin == std::string::npos) {
-        return {};
-    }
-    const auto end = text.find_last_not_of(" \t\n\r\f\v");
-    return text.substr(begin, end - begin + 1);
-}
-
-void openEditForm(const Snippet& snippet) {
-    State& s = state();
+void openEditForm(State& s, const Snippet& snippet) {
     s.edit_id = snippet.id;
     s.form_error.clear();
     s.title = snippet.title;
@@ -114,8 +103,7 @@ void openEditForm(const Snippet& snippet) {
     s.edit_open = true;
 }
 
-void openBookmarkForm(int mode, int id, const std::string& name) {
-    State& s = state();
+void openBookmarkForm(State& s, int mode, int id, const std::string& name) {
     s.bookmark_mode = mode;
     s.bookmark_edit_id = id;
     s.bookmark_name = name;
@@ -125,8 +113,7 @@ void openBookmarkForm(int mode, int id, const std::string& name) {
 
 // Открывает окно экспорта (mode=1) или импорта (mode=2) JSON. По умолчанию путь —
 // snip-snippets.json в текущем каталоге (его можно изменить в поле).
-void openTransferForm(int mode) {
-    State& s = state();
+void openTransferForm(State& s, int mode) {
     s.transfer_mode = mode;
     s.transfer_result.clear();
     s.transfer_error = false;
@@ -202,8 +189,12 @@ void copySnippetToClipboard(SnippetStore& store, const Snippet& snippet) {
 
 } // namespace
 
-void drawUI(SnippetStore& store, bool& quit) {
-    State& s = state();
+Ui::Ui() : state_(std::make_unique<ui_detail::State>()) {}
+
+Ui::~Ui() = default;
+
+void Ui::draw(SnippetStore& store, bool& quit) {
+    State& s = *state_;
     const ImVec4 red(1.0f, 0.45f, 0.45f, 1.0f);
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -237,14 +228,14 @@ void drawUI(SnippetStore& store, bool& quit) {
                 s.focus_new = true; // фокус на inline-строку добавления
             }
             if (ImGui::MenuItem("Новая закладка...")) {
-                openBookmarkForm(1, 0, "");
+                openBookmarkForm(s, 1, 0, "");
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Экспорт в JSON...")) {
-                openTransferForm(1);
+                openTransferForm(s, 1);
             }
             if (ImGui::MenuItem("Импорт из JSON...")) {
-                openTransferForm(2);
+                openTransferForm(s, 2);
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Выход")) {
@@ -322,7 +313,7 @@ void drawUI(SnippetStore& store, bool& quit) {
         ImGui::PopStyleColor(3);
         if (ImGui::BeginPopupContextItem("##tabctx")) {
             if (ImGui::MenuItem("Переименовать")) {
-                openBookmarkForm(2, b.id, b.name);
+                openBookmarkForm(s, 2, b.id, b.name);
             }
             if (ImGui::MenuItem("Удалить")) {
                 s.delete_bookmark_id = b.id;
@@ -335,7 +326,7 @@ void drawUI(SnippetStore& store, bool& quit) {
         ImGui::PopID();
     }
     if (ImGui::Button("+")) {
-        openBookmarkForm(1, 0, "");
+        openBookmarkForm(s, 1, 0, "");
     }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Новая закладка");
@@ -411,7 +402,7 @@ void drawUI(SnippetStore& store, bool& quit) {
         // Правый клик — редактирование/удаление.
         if (ImGui::BeginPopupContextItem("##context")) {
             if (ImGui::MenuItem("Редактировать")) {
-                openEditForm(sn);
+                openEditForm(s, sn);
             }
             if (ImGui::MenuItem("Удалить")) {
                 s.delete_id = sn.id;
@@ -522,17 +513,17 @@ void drawUI(SnippetStore& store, bool& quit) {
     if (ImGui::InputTextWithHint("##new_snippet", "Новый сниппет: название или команда, Enter — добавить",
                                  &s.new_text,
                                  ImGuiInputTextFlags_EnterReturnsTrue)) {
-        const std::string text = trim(s.new_text);
-        if (!text.empty()) {
+        const std::string command = strutil::trim(s.new_text);
+        if (!command.empty()) {
             const std::string bookmark_name = activeBookmarkName(s);
-            if (store.add(text, text, {}, s.active_bookmark) > 0) {
+            if (store.add(command, command, {}, s.active_bookmark) > 0) {
                 s.new_text.clear();
                 s.search.clear();
                 s.dirty = true;
-                store.addLog("add", "Добавлен сниппет «" + text + "» в закладку «" + bookmark_name + "»");
+                store.addLog("add", "Добавлен сниппет «" + command + "» в закладку «" + bookmark_name + "»");
             } else {
                 const std::string error = store.lastError();
-                store.addLog("add", "Не удалось добавить сниппет «" + text + "»: " + error, true);
+                store.addLog("add", "Не удалось добавить сниппет «" + command + "»: " + error, true);
             }
         }
         s.focus_new = true; // можно сразу вводить следующую строку
@@ -797,7 +788,7 @@ void drawUI(SnippetStore& store, bool& quit) {
             ImGui::Spacing();
 
             if (ImGui::Button(is_export ? "Экспортировать" : "Импортировать")) {
-                const std::string path = trim(s.transfer_path);
+                const std::string path = strutil::trim(s.transfer_path);
                 if (path.empty()) {
                     s.transfer_result = "Укажите путь к файлу";
                     s.transfer_error = true;
@@ -855,7 +846,7 @@ void drawUI(SnippetStore& store, bool& quit) {
     }
 
     // --- Окно логов (О программе → Логи...) ---
-    drawLogsWindow(store, s.logs_open);
+    s.logs.draw(store, s.logs_open);
 
     ImGui::End();
 }
