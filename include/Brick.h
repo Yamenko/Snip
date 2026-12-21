@@ -14,6 +14,10 @@ inline constexpr int kBrickMinWidth = 8;
 inline constexpr int kBrickMinHeight = 4;
 inline constexpr int kBrickPadding = 1;
 inline constexpr int kBrickMaxRadius = 64;
+// Верхние границы защищают поиск раскладки и геометрические расчёты от
+// переполнения и практически бесконечного перебора на повреждённых данных.
+inline constexpr int kBrickMaxCoordinate = 1000000;
+inline constexpr int kBrickMaxSize = 1000000;
 
 struct BrickGeometry {
     int x = 0;

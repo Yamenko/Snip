@@ -198,9 +198,15 @@ std::int64_t nowMs() {
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
+constexpr int kMaxLogEntries = 10000;
+constexpr int kLogPruneInterval = 256;
+
 bool validGeometry(const BrickGeometry& g) {
-    return g.x >= 0 && g.y >= 0 && g.width >= kBrickMinWidth &&
-           g.height >= kBrickMinHeight;
+    return g.x >= 0 && g.y >= 0 &&
+           g.width >= kBrickMinWidth && g.height >= kBrickMinHeight &&
+           g.width <= kBrickMaxSize && g.height <= kBrickMaxSize &&
+           g.x <= kBrickMaxCoordinate - g.width &&
+           g.y <= kBrickMaxCoordinate - g.height;
 }
 
 bool validStyle(const BrickStyle& style) {
@@ -228,37 +234,6 @@ bool overlaps(const BrickGeometry& a, const BrickGeometry& b) {
            a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
-bool loadSnippet(sqlite3* db, int id, Snippet& out, std::string& error) {
-    Stmt row(db, "SELECT id, title, body, created_at, last_used, use_count FROM snippets WHERE id = ?;");
-    row.bind(1, static_cast<sqlite3_int64>(id));
-    if (!row || row.step() != SQLITE_ROW) {
-        error = "Сниппет кирпича не найден";
-        return false;
-    }
-    out.id = sqlite3_column_int(row.s, 0);
-    out.title = text(row.s, 1);
-    out.body = text(row.s, 2);
-    out.created_at = sqlite3_column_int64(row.s, 3);
-    out.last_used = sqlite3_column_type(row.s, 4) == SQLITE_NULL ? 0 : sqlite3_column_int64(row.s, 4);
-    out.use_count = sqlite3_column_int(row.s, 5);
-    Stmt tags(db, "SELECT t.name FROM tags t JOIN snippet_tags st ON st.tag_id = t.id "
-                  "WHERE st.snippet_id = ? ORDER BY t.name;");
-    tags.bind(1, static_cast<sqlite3_int64>(id));
-    if (!tags || !tags.ok) {
-        error = "Не удалось прочитать теги кирпича";
-        return false;
-    }
-    int rc = SQLITE_ROW;
-    while ((rc = tags.step()) == SQLITE_ROW) {
-        out.tags.push_back(text(tags.s, 0));
-    }
-    if (rc != SQLITE_DONE) {
-        error = "Не удалось прочитать теги кирпича";
-        return false;
-    }
-    return true;
-}
-
 Brick readBrick(sqlite3_stmt* row, int offset = 0) {
     Brick brick;
     brick.id = sqlite3_column_int(row, offset);
@@ -274,6 +249,19 @@ Brick readBrick(sqlite3_stmt* row, int offset = 0) {
     brick.deleted_at = sqlite3_column_int64(row, offset + 12);
     brick.command_separator = text(row, offset + 13);
     return brick;
+}
+
+Snippet readSnippetRow(sqlite3_stmt* row, int offset = 0) {
+    Snippet snippet;
+    snippet.id = sqlite3_column_int(row, offset);
+    snippet.title = text(row, offset + 1);
+    snippet.body = text(row, offset + 2);
+    snippet.created_at = sqlite3_column_int64(row, offset + 3);
+    snippet.last_used = sqlite3_column_type(row, offset + 4) == SQLITE_NULL
+                           ? 0
+                           : sqlite3_column_int64(row, offset + 4);
+    snippet.use_count = sqlite3_column_int(row, offset + 5);
+    return snippet;
 }
 
 std::vector<Brick> buildForest(std::vector<Brick> flat, bool orphanAsRoot) {
@@ -407,7 +395,7 @@ bool SnippetStore::init(const std::string& db_path) {
             !exec("INSERT INTO bookmarks(name, position) VALUES ('General', 0);")) {
             return false;
         }
-        return exec("PRAGMA user_version = 2;");
+        return pruneLogs() && exec("PRAGMA user_version = 2;");
     });
     if (!ready) {
         close();
@@ -425,6 +413,7 @@ void SnippetStore::close() {
     }
     transaction_depth_ = 0;
     transaction_aborted_ = false;
+    log_writes_since_prune_ = 0;
 }
 
 bool SnippetStore::exec(const char* sql) {
@@ -529,7 +518,8 @@ bool SnippetStore::runInTransaction(const std::function<bool()>& work) {
 }
 
 bool SnippetStore::checkBrickPlacement(int bookmark_id, int parent_id, int exclude_id,
-                                       const BrickGeometry& geometry) {
+                                       const BrickGeometry& geometry,
+                                       const std::vector<int>& ignore_ids) {
     if (!validGeometry(geometry)) {
         last_error_ = "Некорректные координаты или размер кирпича";
         return false;
@@ -562,7 +552,7 @@ bool SnippetStore::checkBrickPlacement(int bookmark_id, int parent_id, int exclu
         }
     }
 
-    Stmt siblings(db_, "SELECT x, y, width, height FROM bricks "
+    Stmt siblings(db_, "SELECT id, x, y, width, height FROM bricks "
                        "WHERE bookmark_id = ? AND COALESCE(parent_id, 0) = ? "
                        "AND id <> ? AND deleted_at = 0;");
     siblings.bind(1, static_cast<sqlite3_int64>(bookmark_id))
@@ -579,13 +569,117 @@ bool SnippetStore::checkBrickPlacement(int bookmark_id, int parent_id, int exclu
         if (rc != SQLITE_ROW) {
             return sqlError("Не удалось проверить расположение кирпичей");
         }
-        const BrickGeometry other{sqlite3_column_int(siblings.s, 0),
-                                  sqlite3_column_int(siblings.s, 1),
+        const int sibling_id = sqlite3_column_int(siblings.s, 0);
+        if (std::find(ignore_ids.begin(), ignore_ids.end(), sibling_id) != ignore_ids.end()) {
+            continue;
+        }
+        const BrickGeometry other{sqlite3_column_int(siblings.s, 1),
                                   sqlite3_column_int(siblings.s, 2),
-                                  sqlite3_column_int(siblings.s, 3)};
+                                  sqlite3_column_int(siblings.s, 3),
+                                  sqlite3_column_int(siblings.s, 4)};
         if (overlaps(geometry, other)) {
             last_error_ = "Кирпичи не должны пересекаться";
             return false;
+        }
+    }
+    return true;
+}
+
+bool SnippetStore::nextRootGeometry(int bookmark_id, BrickGeometry& geometry) {
+    Stmt rows(db_, "SELECT COUNT(*), COALESCE(MAX(y + height), 0) FROM bricks "
+                   "WHERE bookmark_id = ? AND parent_id IS NULL AND deleted_at = 0;");
+    rows.bind(1, static_cast<sqlite3_int64>(bookmark_id));
+    if (!rows || rows.step() != SQLITE_ROW) {
+        return sqlError("Не удалось определить позицию нового кирпича");
+    }
+    const bool has_roots = sqlite3_column_int64(rows.s, 0) > 0;
+    const sqlite3_int64 bottom = sqlite3_column_int64(rows.s, 1);
+    const sqlite3_int64 y = has_roots ? bottom + kBrickPadding : 0;
+    if (y < 0 || y > kBrickMaxCoordinate - kBrickMinHeight) {
+        last_error_ = "На холсте закладки закончилось место для нового кирпича";
+        return false;
+    }
+    geometry = {0, static_cast<int>(y), kBrickMinWidth, kBrickMinHeight};
+    return true;
+}
+
+bool SnippetStore::checkChildrenFit(int brick_id, const BrickGeometry& geometry,
+                                    const std::vector<int>& ignore_ids) {
+    Stmt children(db_, "SELECT id, x, y, width, height FROM bricks "
+                       "WHERE parent_id = ? AND deleted_at = 0;");
+    children.bind(1, static_cast<sqlite3_int64>(brick_id));
+    if (!children || !children.ok) {
+        return sqlError("Не удалось проверить вложенные кирпичи");
+    }
+    const sqlite3_int64 inner_w = static_cast<sqlite3_int64>(geometry.width) - 2 * kBrickPadding;
+    const sqlite3_int64 inner_h = static_cast<sqlite3_int64>(geometry.height) - 2 * kBrickPadding;
+    for (;;) {
+        const int rc = children.step();
+        if (rc == SQLITE_DONE) {
+            break;
+        }
+        if (rc != SQLITE_ROW) {
+            return sqlError("Не удалось проверить вложенные кирпичи");
+        }
+        const int child_id = sqlite3_column_int(children.s, 0);
+        if (std::find(ignore_ids.begin(), ignore_ids.end(), child_id) != ignore_ids.end()) {
+            continue;
+        }
+        const sqlite3_int64 x = sqlite3_column_int64(children.s, 1);
+        const sqlite3_int64 y = sqlite3_column_int64(children.s, 2);
+        const sqlite3_int64 width = sqlite3_column_int64(children.s, 3);
+        const sqlite3_int64 height = sqlite3_column_int64(children.s, 4);
+        if (x + width > inner_w || y + height > inner_h) {
+            last_error_ = "Родитель слишком мал для вложенных кирпичей";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool SnippetStore::loadTagsForSnippetIds(
+    const std::vector<int>& snippet_ids,
+    std::unordered_map<int, std::vector<std::string>>& tags) {
+    tags.clear();
+    if (snippet_ids.empty()) {
+        return true;
+    }
+    std::vector<int> unique = snippet_ids;
+    std::sort(unique.begin(), unique.end());
+    unique.erase(std::unique(unique.begin(), unique.end()), unique.end());
+
+    constexpr std::size_t kChunkSize = 500;
+    for (std::size_t begin = 0; begin < unique.size(); begin += kChunkSize) {
+        const std::size_t count =
+            std::min(kChunkSize, unique.size() - begin);
+        std::string sql =
+            "SELECT st.snippet_id, t.name FROM snippet_tags st "
+            "JOIN tags t ON t.id = st.tag_id WHERE st.snippet_id IN (";
+        for (std::size_t i = 0; i < count; ++i) {
+            sql += i == 0 ? "?" : ",?";
+        }
+        sql += ") ORDER BY st.snippet_id, t.name;";
+
+        Stmt rows(db_, sql.c_str());
+        if (!rows) {
+            return sqlError("Не удалось подготовить запрос тегов");
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            rows.bind(static_cast<int>(i + 1),
+                      static_cast<sqlite3_int64>(unique[begin + i]));
+        }
+        if (!rows.ok) {
+            return sqlError("Не удалось привязать id сниппетов");
+        }
+        for (;;) {
+            const int rc = rows.step();
+            if (rc == SQLITE_DONE) {
+                break;
+            }
+            if (rc != SQLITE_ROW) {
+                return sqlError("Не удалось прочитать теги");
+            }
+            tags[sqlite3_column_int(rows.s, 0)].push_back(text(rows.s, 1));
         }
     }
     return true;
@@ -730,15 +824,9 @@ int SnippetStore::add(const std::string& title, const std::string& body,
     // Привязка к закладке (если задана) — в той же транзакции.
     bool linked = true;
     if (bookmark_id > 0) {
-        Stmt next(db_, "SELECT COALESCE(MAX(position) + 1, 0) FROM bricks "
-                       "WHERE bookmark_id = ? AND parent_id IS NULL;");
-        next.bind(1, static_cast<sqlite3_int64>(bookmark_id));
-        const int position = next && next.step() == SQLITE_ROW
-                                 ? sqlite3_column_int(next.s, 0)
-                                 : 0;
-        const BrickGeometry geometry{0, position * (kBrickMinHeight + kBrickPadding),
-                                     kBrickMinWidth, kBrickMinHeight};
-        linked = insertBrick(bookmark_id, static_cast<int>(id), 0, geometry, {}) > 0;
+        BrickGeometry geometry;
+        linked = nextRootGeometry(bookmark_id, geometry) &&
+                 insertBrick(bookmark_id, static_cast<int>(id), 0, geometry, {}) > 0;
     }
     if (!linked || !commitWrite()) {
         rollbackQuietly();
@@ -895,6 +983,17 @@ bool SnippetStore::incrementUse(const std::vector<int>& ids) {
     return ok;
 }
 
+bool SnippetStore::pruneLogs() {
+    if (!ensureOpen()) {
+        return false;
+    }
+    const std::string sql =
+        "DELETE FROM logs WHERE id NOT IN ("
+        "SELECT id FROM logs ORDER BY id DESC LIMIT " +
+        std::to_string(kMaxLogEntries) + ");";
+    return exec(sql.c_str());
+}
+
 bool SnippetStore::addLog(const std::string& action, const std::string& message, bool is_error) {
     last_error_.clear();
     if (!ensureOpen()) {
@@ -909,6 +1008,11 @@ bool SnippetStore::addLog(const std::string& action, const std::string& message,
         .bind(5, static_cast<sqlite3_int64>(is_error ? 1 : 0));
     if (!st || !st.ok || st.step() != SQLITE_DONE) {
         return sqlError("Не удалось записать лог");
+    }
+    ++log_writes_since_prune_;
+    if (log_writes_since_prune_ >= kLogPruneInterval) {
+        log_writes_since_prune_ = 0;
+        return pruneLogs();
     }
     return true;
 }
@@ -1134,15 +1238,9 @@ bool SnippetStore::linkBookmark(int bookmark_id, int snippet_id) {
                 sqlError("Не удалось проверить привязку сниппета");
                 ok = false;
             } else {
-                Stmt next(db_, "SELECT COALESCE(MAX(position) + 1, 0) FROM bricks "
-                               "WHERE bookmark_id = ? AND parent_id IS NULL;");
-                next.bind(1, static_cast<sqlite3_int64>(bookmark_id));
-                const int position = next && next.step() == SQLITE_ROW
-                                         ? sqlite3_column_int(next.s, 0)
-                                         : 0;
-                const BrickGeometry geometry{0, position * (kBrickMinHeight + kBrickPadding),
-                                             kBrickMinWidth, kBrickMinHeight};
-                ok = insertBrick(bookmark_id, snippet_id, 0, geometry, {}) > 0;
+                BrickGeometry geometry;
+                ok = nextRootGeometry(bookmark_id, geometry) &&
+                     insertBrick(bookmark_id, snippet_id, 0, geometry, {}) > 0;
             }
         }
     }
@@ -1339,8 +1437,10 @@ std::vector<Brick> SnippetStore::getBrickTree(int bookmark_id) {
     }
     Stmt rows(db_, "SELECT b.id, b.bookmark_id, COALESCE(b.snippet_id, 0), "
                    "COALESCE(b.parent_id, 0), b.position, b.x, b.y, b.width, b.height, "
-                   "b.color, b.corner_radius, b.comment, b.deleted_at, b.command_separator "
+                   "b.color, b.corner_radius, b.comment, b.deleted_at, b.command_separator, "
+                   "s.id, s.title, s.body, s.created_at, s.last_used, s.use_count "
                    "FROM bricks b JOIN bookmarks bm ON bm.id = b.bookmark_id "
+                   "LEFT JOIN snippets s ON s.id = b.snippet_id "
                    "WHERE b.bookmark_id = ? AND b.deleted_at = 0 AND bm.deleted_at = 0 "
                    "ORDER BY b.position, b.id;");
     rows.bind(1, static_cast<sqlite3_int64>(bookmark_id));
@@ -1348,23 +1448,32 @@ std::vector<Brick> SnippetStore::getBrickTree(int bookmark_id) {
         sqlError("Не удалось прочитать кирпичи");
         return out;
     }
+    std::vector<int> snippet_ids;
     int rc = SQLITE_ROW;
     while ((rc = rows.step()) == SQLITE_ROW) {
         Brick brick = readBrick(rows.s);
         if (brick.snippet_id > 0) {
-            Snippet snippet;
-            std::string error;
-            if (!loadSnippet(db_, brick.snippet_id, snippet, error)) {
-                last_error_ = error;
+            if (sqlite3_column_type(rows.s, 14) == SQLITE_NULL) {
+                last_error_ = "Сниппет кирпича не найден";
                 return {};
             }
-            brick.snippet = std::move(snippet);
+            brick.snippet = readSnippetRow(rows.s, 14);
+            snippet_ids.push_back(brick.snippet_id);
         }
         out.push_back(std::move(brick));
     }
     if (rc != SQLITE_DONE) {
         sqlError("Не удалось прочитать кирпичи");
         return {};
+    }
+    std::unordered_map<int, std::vector<std::string>> tags;
+    if (!loadTagsForSnippetIds(snippet_ids, tags)) {
+        return {};
+    }
+    for (Brick& brick : out) {
+        if (brick.snippet.has_value()) {
+            brick.snippet->tags = std::move(tags[brick.snippet->id]);
+        }
     }
     return buildForest(std::move(out), false);
 }
@@ -1391,31 +1500,42 @@ std::vector<Brick> SnippetStore::getTrashBricks() {
         )
         SELECT b.id, b.bookmark_id, COALESCE(b.snippet_id, 0),
                COALESCE(b.parent_id, 0), b.position, b.x, b.y, b.width, b.height,
-               b.color, b.corner_radius, b.comment, b.deleted_at, b.command_separator
+               b.color, b.corner_radius, b.comment, b.deleted_at, b.command_separator,
+               s.id, s.title, s.body, s.created_at, s.last_used, s.use_count
         FROM bricks b JOIN tree t ON t.id = b.id
+        LEFT JOIN snippets s ON s.id = b.snippet_id
         ORDER BY b.bookmark_id, b.position, b.id;
     )SQL");
     if (!rows) {
         sqlError("Не удалось прочитать корзину");
         return out;
     }
+    std::vector<int> snippet_ids;
     int rc = SQLITE_ROW;
     while ((rc = rows.step()) == SQLITE_ROW) {
         Brick brick = readBrick(rows.s);
         if (brick.snippet_id > 0) {
-            Snippet snippet;
-            std::string error;
-            if (!loadSnippet(db_, brick.snippet_id, snippet, error)) {
-                last_error_ = error;
+            if (sqlite3_column_type(rows.s, 14) == SQLITE_NULL) {
+                last_error_ = "Сниппет кирпича не найден";
                 return {};
             }
-            brick.snippet = std::move(snippet);
+            brick.snippet = readSnippetRow(rows.s, 14);
+            snippet_ids.push_back(brick.snippet_id);
         }
         out.push_back(std::move(brick));
     }
     if (rc != SQLITE_DONE) {
         sqlError("Не удалось прочитать корзину");
         return {};
+    }
+    std::unordered_map<int, std::vector<std::string>> tags;
+    if (!loadTagsForSnippetIds(snippet_ids, tags)) {
+        return {};
+    }
+    for (Brick& brick : out) {
+        if (brick.snippet.has_value()) {
+            brick.snippet->tags = std::move(tags[brick.snippet->id]);
+        }
     }
     return buildForest(std::move(out), true);
 }
@@ -1540,7 +1660,8 @@ bool SnippetStore::setBrickGeometry(int brick_id, BrickGeometry geometry) {
     return ok;
 }
 
-bool SnippetStore::setBrickGeometryBatch(const std::vector<BrickGeometryUpdate>& updates) {
+bool SnippetStore::setBrickGeometryBatch(const std::vector<BrickGeometryUpdate>& updates,
+                                         const std::vector<int>& ignore_ids) {
     last_error_.clear();
     if (!ensureOpen()) {
         return false;
@@ -1548,9 +1669,18 @@ bool SnippetStore::setBrickGeometryBatch(const std::vector<BrickGeometryUpdate>&
     if (updates.empty()) {
         return true;
     }
+    std::unordered_set<int> updated_ids;
     for (const BrickGeometryUpdate& update : updates) {
         if (!validGeometry(update.geometry)) {
             last_error_ = "Некорректные координаты или размер кирпича";
+            return false;
+        }
+        if (!updated_ids.insert(update.id).second) {
+            last_error_ = "Раскладка содержит повторяющийся кирпич";
+            return false;
+        }
+        if (std::find(ignore_ids.begin(), ignore_ids.end(), update.id) != ignore_ids.end()) {
+            last_error_ = "Перемещаемый кирпич не может одновременно обновляться и игнорироваться";
             return false;
         }
     }
@@ -1579,6 +1709,30 @@ bool SnippetStore::setBrickGeometryBatch(const std::vector<BrickGeometryUpdate>&
             }
         }
     }
+
+    // Проверяем уже применённую итоговую раскладку. Это позволяет атомарно
+    // менять местами нескольких соседей, не запрещая временные пересечения.
+    for (const BrickGeometryUpdate& update : updates) {
+        if (!ok) {
+            break;
+        }
+        Stmt brick(db_, "SELECT bookmark_id, COALESCE(parent_id, 0) FROM bricks "
+                        "WHERE id = ? AND deleted_at = 0;");
+        brick.bind(1, static_cast<sqlite3_int64>(update.id));
+        if (!brick || brick.step() != SQLITE_ROW) {
+            last_error_ = "Кирпич для раскладки не найден";
+            ok = false;
+            break;
+        }
+        const int bookmark_id = sqlite3_column_int(brick.s, 0);
+        const int parent_id = sqlite3_column_int(brick.s, 1);
+        if (!checkBrickPlacement(bookmark_id, parent_id, update.id,
+                                 update.geometry, ignore_ids) ||
+            !checkChildrenFit(update.id, update.geometry, ignore_ids)) {
+            ok = false;
+        }
+    }
+
     if (ok) {
         ok = commitWrite();
     }
@@ -1892,13 +2046,15 @@ bool SnippetStore::restoreFromTrash(int brick_id) {
         last_error_ = "Кирпич не находится в корзине";
         return false;
     }
-    if (bookmark_deleted && !restoreBookmark(bookmark_id)) {
-        return false;
-    }
-    if (brick_deleted) {
-        return restoreBrick(brick_id);
-    }
-    return true;
+    return runInTransaction([&]() -> bool {
+        if (bookmark_deleted && !restoreBookmark(bookmark_id)) {
+            return false;
+        }
+        if (brick_deleted && !restoreBrick(brick_id)) {
+            return false;
+        }
+        return true;
+    });
 }
 
 bool SnippetStore::purgeTrash() {
@@ -2001,9 +2157,7 @@ std::vector<Snippet> SnippetStore::query(const std::string& filter, int bookmark
         )SQL";
     }
     Stmt rows(db_, sql);
-    Stmt tags(db_, "SELECT t.name FROM tags t JOIN snippet_tags st ON st.tag_id = t.id "
-                   "WHERE st.snippet_id = ? ORDER BY t.name;");
-    if (!rows || !tags) {
+    if (!rows) {
         sqlError("Не удалось подготовить запрос");
         return out;
     }
@@ -2016,36 +2170,23 @@ std::vector<Snippet> SnippetStore::query(const std::string& filter, int bookmark
         return out;
     }
 
+    std::vector<int> snippet_ids;
     int rc = SQLITE_ROW;
     while ((rc = rows.step()) == SQLITE_ROW) {
-        Snippet sn;
-        sn.id = sqlite3_column_int(rows.s, 0);
-        sn.title = text(rows.s, 1);
-        sn.body = text(rows.s, 2);
-        sn.created_at = sqlite3_column_int64(rows.s, 3);
-        sn.last_used = sqlite3_column_type(rows.s, 4) == SQLITE_NULL
-                           ? 0
-                           : sqlite3_column_int64(rows.s, 4);
-        sn.use_count = sqlite3_column_int(rows.s, 5);
-
-        tags.reset().bind(1, static_cast<sqlite3_int64>(sn.id));
-        if (!tags.ok) {
-            sqlError("Не удалось привязать id сниппета");
-            return {};
-        }
-        int tag_rc = SQLITE_ROW;
-        while ((tag_rc = tags.step()) == SQLITE_ROW) {
-            sn.tags.push_back(text(tags.s, 0));
-        }
-        if (tag_rc != SQLITE_DONE) {
-            sqlError("Не удалось прочитать теги");
-            return {};
-        }
-        out.push_back(std::move(sn));
+        Snippet snippet = readSnippetRow(rows.s);
+        snippet_ids.push_back(snippet.id);
+        out.push_back(std::move(snippet));
     }
     if (rc != SQLITE_DONE) {
         sqlError("Не удалось прочитать сниппеты");
         return {};
+    }
+    std::unordered_map<int, std::vector<std::string>> tags;
+    if (!loadTagsForSnippetIds(snippet_ids, tags)) {
+        return {};
+    }
+    for (Snippet& snippet : out) {
+        snippet.tags = std::move(tags[snippet.id]);
     }
     return out;
 }

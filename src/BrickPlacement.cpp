@@ -22,17 +22,22 @@ bool overlaps(const BrickGeometry& a, const BrickGeometry& b) {
 BrickGeometry snapBrickAt(float local_x, float local_y, float cell,
                           int width, int height) {
     const float safe_cell = cell > 0.0f ? cell : static_cast<float>(kBrickCell);
-    return {clampCell(local_x, safe_cell, 1000000), clampCell(local_y, safe_cell, 1000000),
-            std::max(kBrickMinWidth, width), std::max(kBrickMinHeight, height)};
+    const int safe_w = std::clamp(width, kBrickMinWidth, kBrickMaxSize);
+    const int safe_h = std::clamp(height, kBrickMinHeight, kBrickMaxSize);
+    return {clampCell(local_x, safe_cell, kBrickMaxCoordinate - safe_w),
+            clampCell(local_y, safe_cell, kBrickMaxCoordinate - safe_h),
+            safe_w, safe_h};
 }
 
 BrickGeometry snapBrickInside(float local_x, float local_y, float cell,
                               int inner_width, int inner_height, int width, int height) {
-    const int safe_w = std::max(kBrickMinWidth, width);
-    const int safe_h = std::max(kBrickMinHeight, height);
+    const int safe_w = std::clamp(width, kBrickMinWidth, kBrickMaxSize);
+    const int safe_h = std::clamp(height, kBrickMinHeight, kBrickMaxSize);
     BrickGeometry result = snapBrickAt(local_x, local_y, cell, safe_w, safe_h);
-    result.x = std::min(result.x, std::max(0, inner_width - safe_w));
-    result.y = std::min(result.y, std::max(0, inner_height - safe_h));
+    const int safe_inner_w = std::clamp(inner_width, 0, kBrickMaxCoordinate);
+    const int safe_inner_h = std::clamp(inner_height, 0, kBrickMaxCoordinate);
+    result.x = std::min(result.x, std::max(0, safe_inner_w - safe_w));
+    result.y = std::min(result.y, std::max(0, safe_inner_h - safe_h));
     return result;
 }
 
@@ -140,36 +145,83 @@ BrickDropPlan planBrickDrop(const std::vector<Brick>& roots, int dragged_id,
 std::optional<BrickGeometry> nearestFreeGeometry(const std::vector<BrickGeometry>& occupied,
                                                  const BrickGeometry& desired,
                                                  int bounds_width, int bounds_height) {
-    if (desired.width < kBrickMinWidth || desired.height < kBrickMinHeight ||
+    if (bounds_width <= 0 || bounds_height <= 0 ||
+        desired.width < kBrickMinWidth || desired.height < kBrickMinHeight ||
         desired.width > bounds_width || desired.height > bounds_height) {
         return std::nullopt;
     }
-    std::optional<BrickGeometry> best;
-    long long best_distance = 0;
     const int max_x = bounds_width - desired.width;
     const int max_y = bounds_height - desired.height;
-    for (int y = 0; y <= max_y; ++y) {
-        for (int x = 0; x <= max_x; ++x) {
-            BrickGeometry candidate = desired;
-            candidate.x = x;
-            candidate.y = y;
-            bool free = true;
-            for (const BrickGeometry& other : occupied) {
-                if (overlaps(candidate, other)) {
-                    free = false;
-                    break;
-                }
+    const int center_x = std::clamp(desired.x, 0, max_x);
+    const int center_y = std::clamp(desired.y, 0, max_y);
+
+    std::optional<BrickGeometry> best;
+    long long best_distance = 0;
+    auto consider = [&](int x, int y) {
+        BrickGeometry candidate = desired;
+        candidate.x = x;
+        candidate.y = y;
+        for (const BrickGeometry& other : occupied) {
+            if (overlaps(candidate, other)) {
+                return;
             }
-            if (!free) {
+        }
+        const long long dx = x - desired.x;
+        const long long dy = y - desired.y;
+        const long long distance = dx * dx + dy * dy;
+        if (!best.has_value() || distance < best_distance ||
+            (distance == best_distance &&
+             (y < best->y || (y == best->y && x < best->x)))) {
+            best = candidate;
+            best_distance = distance;
+        }
+    };
+
+    // Расширяем квадрат вокруг желаемой клетки. Как только найден кандидат,
+    // дальние кольца можно не смотреть: их нижняя граница расстояния уже
+    // не лучше найденной. Это заменяет полный перебор bounds_width*bounds_height.
+    const int max_radius = std::max(
+        std::max(center_x, max_x - center_x),
+        std::max(center_y, max_y - center_y));
+    for (int radius = 0;; ++radius) {
+        const int x0 = std::max(0, center_x - radius);
+        const int x1 = std::min(max_x, center_x + radius);
+        const int y0 = std::max(0, center_y - radius);
+        const int y1 = std::min(max_y, center_y + radius);
+
+        if (center_y - radius >= 0) {
+            for (int x = x0; x <= x1; ++x) {
+                consider(x, center_y - radius);
+            }
+        }
+        if (radius > 0 && center_y + radius <= max_y) {
+            for (int x = x0; x <= x1; ++x) {
+                consider(x, center_y + radius);
+            }
+        }
+        for (int y = y0; y <= y1; ++y) {
+            // Верхняя и нижняя стороны уже обработаны выше. На границах
+            // диапазона они могут отсутствовать, поэтому боковые стороны
+            // обязаны включать угловые клетки.
+            if (y == center_y - radius || y == center_y + radius) {
                 continue;
             }
-            const long long dx = x - desired.x;
-            const long long dy = y - desired.y;
-            const long long distance = dx * dx + dy * dy;
-            if (!best.has_value() || distance < best_distance) {
-                best = candidate;
-                best_distance = distance;
+            if (center_x - radius >= 0) {
+                consider(center_x - radius, y);
             }
+            if (radius > 0 && center_x + radius <= max_x) {
+                consider(center_x + radius, y);
+            }
+        }
+
+        if (best.has_value()) {
+            const long long next_ring = static_cast<long long>(radius + 1) * (radius + 1);
+            if (best_distance <= next_ring) {
+                break;
+            }
+        }
+        if (radius >= max_radius) {
+            break;
         }
     }
     return best;
@@ -577,12 +629,20 @@ BrickGeometry resizeBottomRight(const BrickGeometry& start, float dx, float dy, 
                                 int bounds_width, int bounds_height) {
     const float safe_cell = cell > 0.0f ? cell : static_cast<float>(kBrickCell);
     BrickGeometry result = start;
-    const int delta_w = static_cast<int>(std::lround(dx / safe_cell));
-    const int delta_h = static_cast<int>(std::lround(dy / safe_cell));
-    result.width = std::clamp(start.width + delta_w, kBrickMinWidth,
-                              std::max(kBrickMinWidth, bounds_width - start.x));
-    result.height = std::clamp(start.height + delta_h, kBrickMinHeight,
-                               std::max(kBrickMinHeight, bounds_height - start.y));
+    const int delta_w = static_cast<int>(std::lround(
+        std::clamp(dx / safe_cell, -1000000.0f, 1000000.0f)));
+    const int delta_h = static_cast<int>(std::lround(
+        std::clamp(dy / safe_cell, -1000000.0f, 1000000.0f)));
+    const int max_width = std::max(
+        kBrickMinWidth,
+        std::min(kBrickMaxSize,
+                 std::min(bounds_width - start.x, kBrickMaxCoordinate - start.x)));
+    const int max_height = std::max(
+        kBrickMinHeight,
+        std::min(kBrickMaxSize,
+                 std::min(bounds_height - start.y, kBrickMaxCoordinate - start.y)));
+    result.width = std::clamp(start.width + delta_w, kBrickMinWidth, max_width);
+    result.height = std::clamp(start.height + delta_h, kBrickMinHeight, max_height);
     return result;
 }
 

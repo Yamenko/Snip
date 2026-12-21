@@ -411,6 +411,36 @@ int main() {
                 CHECK(target.getBrickTree(found->id).size() == 2); // пустой не задублирован
             }
 
+            // Дубликат родителя не должен скрывать новых потомков.
+            BrickDraft extra;
+            extra.bookmark_id = blocks;
+            extra.parent_id = root_id;
+            extra.geometry = {1, 5, 8, 4};
+            extra.title = "Extra";
+            extra.body = "echo extra";
+            CHECK(source.addBrick(extra) > 0);
+            CHECK(transfer::exportJson(source, json_path.u8string()).ok);
+            const transfer::ImportResult merged =
+                transfer::importJson(target, json_path.u8string());
+            CHECK(merged.ok && merged.added == 1 && merged.skipped == 2);
+            if (found != bookmarks.end()) {
+                const std::vector<Brick> merged_tree = target.getBrickTree(found->id);
+                const Brick* merged_root = nullptr;
+                for (const Brick& root : merged_tree) {
+                    if (root.snippet.has_value() && root.snippet->title == "Root") {
+                        merged_root = &root;
+                    }
+                }
+                CHECK(merged_root != nullptr && merged_root->children.size() == 2);
+                if (merged_root != nullptr) {
+                    CHECK(std::any_of(merged_root->children.begin(), merged_root->children.end(),
+                                      [](const Brick& child) {
+                                          return child.snippet.has_value() &&
+                                                 child.snippet->body == "echo extra";
+                                      }));
+                }
+            }
+
             const fs::path broken_version = fs::temp_directory_path() / "snip_bad_version_test.json";
             std::ofstream(broken_version, std::ios::binary | std::ios::trunc)
                 << R"({"format":"snip-snippets","version":1,"bookmarks":[]})";
@@ -477,6 +507,164 @@ int main() {
         CHECK(!store.isOpen());
         CHECK(store.lastError().find("старой версией") != std::string::npos);
         removeDbFiles(legacy);
+    }
+
+    // --- Регрессии: авторазмещение, batch-валидация и корзина -----------------
+    {
+        const fs::path db = fs::temp_directory_path() / "snip_autoplace_regression_test.db";
+        removeDbFiles(db);
+        SnippetStore store;
+        CHECK(store.init(db.u8string()));
+        const std::vector<Bookmark> bookmarks = store.getBookmarks();
+        const int bookmark = bookmarks.empty() ? 0 : bookmarks[0].id;
+        const int first = store.add("First", "echo first", {}, bookmark);
+        std::vector<Brick> tree = store.getBrickTree(bookmark);
+        const int first_brick = tree.empty() ? 0 : tree[0].id;
+        CHECK(first > 0 && first_brick > 0);
+        CHECK(store.setBrickGeometry(first_brick, {0, 5, 8, 4}));
+        const int second = store.add("Second", "echo second", {}, bookmark);
+        CHECK(second > 0);
+        tree = store.getBrickTree(bookmark);
+        const Brick* second_brick = nullptr;
+        for (const Brick& root : tree) {
+            if (root.snippet_id == second) {
+                second_brick = &root;
+            }
+        }
+        CHECK(second_brick != nullptr);
+        if (second_brick != nullptr) {
+            CHECK(second_brick->geometry.y == 10);
+            CHECK(second_brick->geometry.y >= 5 + 4 + kBrickPadding);
+        }
+        removeDbFiles(db);
+    }
+    {
+        const fs::path db = fs::temp_directory_path() / "snip_batch_validation_test.db";
+        removeDbFiles(db);
+        SnippetStore store;
+        CHECK(store.init(db.u8string()));
+        const int bookmark = store.addBookmark("Batch");
+        const int first = store.addEmptyBrick(bookmark, {0, 0, 8, 4});
+        const int second = store.addEmptyBrick(bookmark, {10, 0, 8, 4});
+        CHECK(first > 0 && second > 0);
+        CHECK(!store.setBrickGeometryBatch(
+            {{first, {0, 0, 8, 4}}, {second, {0, 0, 8, 4}}}));
+        std::vector<Brick> tree = store.getBrickTree(bookmark);
+        const Brick* second_brick = findRoot(tree, second);
+        CHECK(second_brick != nullptr && second_brick->geometry.x == 10);
+
+        const int parent = store.addEmptyBrick(bookmark, {20, 0, 12, 12});
+        const int child = store.addEmptyBrick(bookmark, {40, 0, 8, 4});
+        CHECK(parent > 0 && child > 0);
+        CHECK(store.moveBrick(child, parent, {1, 1, 8, 4}));
+        CHECK(!store.setBrickGeometryBatch({{child, {5, 5, 8, 4}}}));
+        tree = store.getBrickTree(bookmark);
+        const Brick* parent_brick = findRoot(tree, parent);
+        CHECK(parent_brick != nullptr && parent_brick->children.size() == 1);
+        if (parent_brick != nullptr && !parent_brick->children.empty()) {
+            CHECK(parent_brick->children[0].geometry.x == 1);
+            CHECK(parent_brick->children[0].geometry.y == 1);
+        }
+        removeDbFiles(db);
+    }
+    {
+        const fs::path db = fs::temp_directory_path() / "snip_last_bookmark_test.db";
+        removeDbFiles(db);
+        SnippetStore store;
+        CHECK(store.init(db.u8string()));
+        const std::vector<Bookmark> bookmarks = store.getBookmarks();
+        CHECK(bookmarks.size() == 1);
+        if (!bookmarks.empty()) {
+            CHECK(store.removeBookmark(bookmarks[0].id));
+        }
+        CHECK(store.getBookmarks().empty());
+        CHECK(store.addBookmark("Fresh") > 0);
+        CHECK(store.getBookmarks().size() == 1);
+        removeDbFiles(db);
+    }
+    {
+        const fs::path db = fs::temp_directory_path() / "snip_restore_rollback_test.db";
+        removeDbFiles(db);
+        SnippetStore store;
+        CHECK(store.init(db.u8string()));
+        const int bookmark = store.addBookmark("Rollback");
+        const int first = store.add("One", "echo one", {}, bookmark);
+        std::vector<Brick> tree = store.getBrickTree(bookmark);
+        const int first_brick = tree.empty() ? 0 : tree[0].id;
+        CHECK(first > 0 && first_brick > 0);
+        CHECK(store.trashBrick(first_brick));
+        const int second = store.add("Two", "echo two", {}, bookmark);
+        CHECK(second > 0);
+        tree = store.getBrickTree(bookmark);
+        const Brick* second_brick = nullptr;
+        for (const Brick& root : tree) {
+            if (root.snippet_id == second) {
+                second_brick = &root;
+            }
+        }
+        CHECK(second_brick != nullptr && second_brick->geometry.x == 0 &&
+              second_brick->geometry.y == 0);
+        CHECK(store.removeBookmark(bookmark));
+        CHECK(!store.restoreFromTrash(first_brick));
+        const std::vector<Bookmark> active = store.getBookmarks();
+        CHECK(std::none_of(active.begin(), active.end(),
+                           [&](const Bookmark& item) { return item.id == bookmark; }));
+        const std::vector<Brick> trash = store.getTrashBricks();
+        CHECK(std::any_of(trash.begin(), trash.end(),
+                          [&](const Brick& item) { return item.id == first_brick; }));
+        removeDbFiles(db);
+    }
+    {
+        const fs::path source_db = fs::temp_directory_path() / "snip_import_geometry_source_test.db";
+        const fs::path target_db = fs::temp_directory_path() / "snip_import_geometry_target_test.db";
+        const fs::path json = fs::temp_directory_path() / "snip_import_geometry_test.json";
+        removeDbFiles(source_db);
+        removeDbFiles(target_db);
+        std::error_code ec;
+        fs::remove(json, ec);
+        {
+            SnippetStore source;
+            CHECK(source.init(source_db.u8string()));
+            const int bookmark = source.addBookmark("B");
+            BrickDraft root;
+            root.bookmark_id = bookmark;
+            root.geometry = {0, 0, 16, 12};
+            root.title = "Root";
+            root.body = "echo root";
+            const int root_id = source.addBrick(root);
+            BrickDraft child;
+            child.bookmark_id = bookmark;
+            child.parent_id = root_id;
+            child.geometry = {1, 1, 8, 4};
+            child.title = "Child";
+            child.body = "echo child";
+            CHECK(root_id > 0 && source.addBrick(child) > 0);
+            CHECK(transfer::exportJson(source, json.u8string()).ok);
+        }
+        {
+            SnippetStore target;
+            CHECK(target.init(target_db.u8string()));
+            const int bookmark = target.addBookmark("B");
+            CHECK(target.add("Root", "echo root", {}, bookmark) > 0);
+            const transfer::ImportResult imported =
+                transfer::importJson(target, json.u8string());
+            CHECK(imported.ok && imported.added == 1 && imported.skipped == 1);
+            const std::vector<Brick> tree = target.getBrickTree(bookmark);
+            const Brick* root = nullptr;
+            for (const Brick& item : tree) {
+                if (item.snippet.has_value() && item.snippet->title == "Root") {
+                    root = &item;
+                }
+            }
+            CHECK(root != nullptr && root->children.size() == 1);
+            if (root != nullptr && !root->children.empty()) {
+                CHECK(root->children[0].snippet.has_value());
+                CHECK(root->children[0].snippet->body == "echo child");
+            }
+        }
+        removeDbFiles(source_db);
+        removeDbFiles(target_db);
+        fs::remove(json, ec);
     }
 
     if (g_failures == 0) {

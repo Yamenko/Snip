@@ -637,13 +637,14 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
     }
 
     const bool committed = store.runInTransaction([&]() -> bool {
-        std::map<std::string, int> bookmark_ids;
-        for (const Bookmark& bookmark : store.getBookmarks()) {
-            bookmark_ids[bookmark.name] = bookmark.id;
-        }
+        const std::vector<Bookmark> existing_bookmarks = store.getBookmarks();
         if (!store.lastError().empty()) {
             result.error = store.lastError();
             return false;
+        }
+        std::map<std::string, int> bookmark_ids;
+        for (const Bookmark& bookmark : existing_bookmarks) {
+            bookmark_ids[bookmark.name] = bookmark.id;
         }
 
         auto ensureBookmark = [&](const std::string& raw_name, std::uint32_t color, int& id) -> bool {
@@ -671,34 +672,38 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
             return true;
         };
 
-        std::map<std::pair<std::string, std::string>, int> existing;
+        struct ExistingSnippet {
+            int brick_id = 0;
+            int bookmark_id = 0;
+        };
+        std::map<std::pair<std::string, std::string>, ExistingSnippet> existing;
+        auto indexTree = [&](auto&& self, const std::vector<Brick>& nodes,
+                             int bookmark_id) -> void {
+            for (const Brick& node : nodes) {
+                if (node.snippet.has_value()) {
+                    existing.emplace(std::make_pair(node.snippet->title, node.snippet->body),
+                                     ExistingSnippet{node.id, bookmark_id});
+                }
+                self(self, node.children, bookmark_id);
+            }
+        };
+        for (const Bookmark& bookmark : existing_bookmarks) {
+            const std::vector<Brick> tree = store.getBrickTree(bookmark.id);
+            if (!store.lastError().empty()) {
+                result.error = store.lastError();
+                return false;
+            }
+            indexTree(indexTree, tree, bookmark.id);
+        }
+        // Сниппеты без кирпича тоже участвуют в проверке дубликатов, но для
+        // продолжения обхода потомков у них нет существующего узла.
         for (const Snippet& snippet : store.getAll()) {
-            existing.emplace(std::make_pair(snippet.title, snippet.body), snippet.id);
+            existing.emplace(std::make_pair(snippet.title, snippet.body), ExistingSnippet{});
         }
         if (!store.lastError().empty()) {
             result.error = store.lastError();
             return false;
         }
-
-        auto countSnippets = [](auto&& self, const JsonValue& value) -> int {
-            if (value.type != JsonValue::Object) {
-                return 0;
-            }
-            int count = 0;
-            if (const JsonValue* snippet = value.get("snippet");
-                snippet != nullptr && snippet->type == JsonValue::Object &&
-                !strutil::trim(stringField(*snippet, "title")).empty() &&
-                !stringField(*snippet, "body").empty()) {
-                ++count;
-            }
-            if (const JsonValue* children = value.get("children");
-                children != nullptr && children->type == JsonValue::Array) {
-                for (const JsonValue& child : children->array) {
-                    count += self(self, child);
-                }
-            }
-            return count;
-        };
 
         for (const JsonValue& bookmark_value : bookmarks->array) {
             if (bookmark_value.type != JsonValue::Object) {
@@ -720,6 +725,138 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                 return false;
             }
 
+            auto findBrickNode = [](auto&& self, const std::vector<Brick>& nodes,
+                           int id) -> const Brick* {
+                for (const Brick& node : nodes) {
+                    if (node.id == id) {
+                        return &node;
+                    }
+                    if (const Brick* found = self(self, node.children, id)) {
+                        return found;
+                    }
+                }
+                return nullptr;
+            };
+
+            auto collectSiblings = [](auto&& self, const std::vector<Brick>& nodes,
+                              int parent_id, int exclude_id,
+                              std::vector<BrickGeometry>& out) -> void {
+                for (const Brick& node : nodes) {
+                    if (node.parent_id == parent_id && node.id != exclude_id) {
+                        out.push_back(node.geometry);
+                    }
+                    self(self, node.children, parent_id, exclude_id, out);
+                }
+            };
+            auto canPlaceAt = [](const std::vector<BrickGeometry>& occupied,
+                                 const BrickGeometry& geometry,
+                                 int bounds_width, int bounds_height) {
+                const auto free =
+                    nearestFreeGeometry(occupied, geometry, bounds_width, bounds_height);
+                return free.has_value() && free->x == geometry.x &&
+                       free->y == geometry.y && free->width == geometry.width &&
+                       free->height == geometry.height;
+            };
+
+            // Сохраняем исходную геометрию, если это возможно. Если у
+            // существующего родителя другой размер, ищем свободное место или
+            // аккуратно увеличиваем родителя, чтобы потомок не потерялся.
+            // Важно: не вызываем addBrick/setBrickGeometry с заведомо
+            // некорректной раскладкой — неудачная вложенная запись отменила бы
+            // всю транзакцию импорта.
+            auto addBrickWithFallback = [&](BrickDraft& draft, int parent_id) -> int {
+                if (draft.geometry.width < kBrickMinWidth ||
+                    draft.geometry.height < kBrickMinHeight ||
+                    draft.geometry.width > kBrickMaxSize ||
+                    draft.geometry.height > kBrickMaxSize ||
+                    draft.style.corner_radius < 0 ||
+                    draft.style.corner_radius > kBrickMaxRadius) {
+                    return -1;
+                }
+                const std::vector<Brick> tree = store.getBrickTree(bookmark_id);
+                if (!store.lastError().empty()) {
+                    return -1;
+                }
+                if (parent_id == 0) {
+                    std::vector<BrickGeometry> occupied;
+                    for (const Brick& root : tree) {
+                        occupied.push_back(root.geometry);
+                    }
+                    const auto free = nearestFreeGeometry(
+                        occupied, draft.geometry, kBrickMaxCoordinate, kBrickMaxCoordinate);
+                    if (!free.has_value()) {
+                        return -1;
+                    }
+                    draft.geometry = *free;
+                    return store.addBrick(draft);
+                }
+
+                const Brick* parent = findBrickNode(findBrickNode, tree, parent_id);
+                if (parent == nullptr) {
+                    return -1;
+                }
+                std::vector<BrickGeometry> occupied;
+                for (const Brick& child : parent->children) {
+                    occupied.push_back(child.geometry);
+                }
+                const int inner_w = parent->geometry.width - 2 * kBrickPadding;
+                const int inner_h = parent->geometry.height - 2 * kBrickPadding;
+                if (const auto free =
+                        nearestFreeGeometry(occupied, draft.geometry, inner_w, inner_h)) {
+                    draft.geometry = *free;
+                    return store.addBrick(draft);
+                }
+
+                BrickGeometry desired = draft.geometry;
+                desired.x = std::clamp(
+                    desired.x, 0,
+                    std::max(0, kBrickMaxSize - desired.width - 2 * kBrickPadding));
+                desired.y = std::clamp(
+                    desired.y, 0,
+                    std::max(0, kBrickMaxSize - desired.height - 2 * kBrickPadding));
+                const int needed_w = desired.x + desired.width + 2 * kBrickPadding;
+                const int needed_h = desired.y + desired.height + 2 * kBrickPadding;
+                if (needed_w > kBrickMaxSize || needed_h > kBrickMaxSize) {
+                    return -1;
+                }
+                BrickGeometry grown = parent->geometry;
+                grown.width = std::max(grown.width, needed_w);
+                grown.height = std::max(grown.height, needed_h);
+                if (grown.width == parent->geometry.width &&
+                    grown.height == parent->geometry.height) {
+                    return -1;
+                }
+
+                std::vector<BrickGeometry> parent_siblings;
+                collectSiblings(collectSiblings, tree, parent->parent_id, parent_id,
+                                parent_siblings);
+                int parent_bounds_w = kBrickMaxCoordinate;
+                int parent_bounds_h = kBrickMaxCoordinate;
+                if (parent->parent_id != 0) {
+                    const Brick* grandparent =
+                        findBrickNode(findBrickNode, tree, parent->parent_id);
+                    if (grandparent == nullptr) {
+                        return -1;
+                    }
+                    parent_bounds_w = grandparent->geometry.width - 2 * kBrickPadding;
+                    parent_bounds_h = grandparent->geometry.height - 2 * kBrickPadding;
+                }
+                if (!canPlaceAt(parent_siblings, grown, parent_bounds_w, parent_bounds_h)) {
+                    return -1;
+                }
+                if (!store.setBrickGeometry(parent_id, grown)) {
+                    return -1;
+                }
+                const auto free = nearestFreeGeometry(
+                    occupied, desired, grown.width - 2 * kBrickPadding,
+                    grown.height - 2 * kBrickPadding);
+                if (!free.has_value()) {
+                    return -1;
+                }
+                draft.geometry = *free;
+                return store.addBrick(draft);
+            };
+
             std::function<bool(const JsonValue&, int)> importBrick =
                 [&](const JsonValue& value, int parent_id) -> bool {
                 if (value.type != JsonValue::Object) {
@@ -727,7 +864,9 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                     return false;
                 }
                 const JsonValue* snippet_value = value.get("snippet");
-                const bool has_snippet = snippet_value != nullptr && snippet_value->type == JsonValue::Object;
+                bool has_snippet =
+                    snippet_value != nullptr && snippet_value->type == JsonValue::Object;
+                bool duplicate_snippet = false;
                 std::string title;
                 std::string body;
                 std::vector<std::string> tags;
@@ -736,28 +875,37 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                     title = stringField(*snippet_value, "title");
                     body = stringField(*snippet_value, "body");
                     if (strutil::trim(title).empty() || body.empty()) {
+                        // Невалидный сниппет пропускаем, но сохраняем его потомков
+                        // под пустым кирпичом-заглушкой.
                         ++result.skipped;
-                        return true;
+                        has_snippet = false;
+                    } else {
+                        key = std::make_pair(title, body);
+                        if (existing.count(key) != 0) {
+                            ++result.skipped;
+                            duplicate_snippet = true;
+                            has_snippet = false;
+                        } else {
+                            tags = stringArrayField(*snippet_value, "tags");
+                        }
                     }
-                    key = std::make_pair(title, body);
-                    if (existing.count(key) != 0) {
-                        result.skipped += countSnippets(countSnippets, value);
-                        return true;
-                    }
-                    tags = stringArrayField(*snippet_value, "tags");
                 }
 
                 BrickDraft draft;
                 draft.bookmark_id = bookmark_id;
                 draft.parent_id = parent_id;
                 draft.geometry = {
-                    static_cast<int>(std::clamp<std::int64_t>(intField(value, "x"), -1000000, 1000000)),
-                    static_cast<int>(std::clamp<std::int64_t>(intField(value, "y"), -1000000, 1000000)),
-                    static_cast<int>(std::clamp<std::int64_t>(intField(value, "width"), -1000000, 1000000)),
-                    static_cast<int>(std::clamp<std::int64_t>(intField(value, "height"), -1000000, 1000000))};
+                    static_cast<int>(std::clamp<std::int64_t>(
+                        intField(value, "x"), -kBrickMaxCoordinate, kBrickMaxCoordinate)),
+                    static_cast<int>(std::clamp<std::int64_t>(
+                        intField(value, "y"), -kBrickMaxCoordinate, kBrickMaxCoordinate)),
+                    static_cast<int>(std::clamp<std::int64_t>(
+                        intField(value, "width"), -kBrickMaxSize, kBrickMaxSize)),
+                    static_cast<int>(std::clamp<std::int64_t>(
+                        intField(value, "height"), -kBrickMaxSize, kBrickMaxSize))};
                 draft.style.color = colorField(value, "color");
                 draft.style.corner_radius = static_cast<int>(std::clamp<std::int64_t>(
-                    intField(value, "corner_radius", 8), -1000000, 1000000));
+                    intField(value, "corner_radius", 8), -kBrickMaxRadius, kBrickMaxRadius));
                 draft.style.comment = stringField(value, "comment");
                 const JsonValue* separator = value.get("command_separator");
                 draft.command_separator =
@@ -774,7 +922,16 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                     draft.last_used = intField(*snippet_value, "last_used");
                 }
                 int brick_id = 0;
-                if (!has_snippet) {
+                if (duplicate_snippet) {
+                    const auto found = existing.find(key);
+                    if (found != existing.end() && found->second.brick_id > 0 &&
+                        found->second.bookmark_id == bookmark_id) {
+                        // Дубликат в той же закладке: продолжаем обход его детей,
+                        // чтобы новые потомки не потерялись.
+                        brick_id = found->second.brick_id;
+                    }
+                }
+                if (brick_id == 0 && !has_snippet) {
                     const std::vector<Brick> tree = store.getBrickTree(bookmark_id);
                     if (!store.lastError().empty()) {
                         result.error = store.lastError();
@@ -802,14 +959,14 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                     brick_id = sameEmpty(sameEmpty, tree);
                 }
                 if (brick_id == 0) {
-                    brick_id = store.addBrick(draft);
+                    brick_id = addBrickWithFallback(draft, parent_id);
                     if (brick_id <= 0) {
                         result.error = "Не удалось добавить кирпич: " + store.lastError();
                         return false;
                     }
                 }
                 if (has_snippet) {
-                    existing.emplace(key, brick_id);
+                    existing[key] = ExistingSnippet{brick_id, bookmark_id};
                     ++result.added;
                 }
                 if (const JsonValue* children = value.get("children");

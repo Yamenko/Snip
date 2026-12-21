@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct sqlite3; // sqlite3.h подключается только в .cpp
@@ -38,7 +39,10 @@ public:
     int addBrick(const BrickDraft& draft);
     bool setBrickGeometry(int brick_id, BrickGeometry geometry);
     // Атомарно применяет готовую раскладку соседей (например, после pushOverlaps).
-    bool setBrickGeometryBatch(const std::vector<BrickGeometryUpdate>& updates);
+    // ignore_ids — кирпичи, которые будут перемещены следующим вызовом в той же
+    // транзакции; они не участвуют в проверке пересечений промежуточной раскладки.
+    bool setBrickGeometryBatch(const std::vector<BrickGeometryUpdate>& updates,
+                               const std::vector<int>& ignore_ids = {});
     // Применяет изменения по порядку (сверху вниз) с полной проверкой каждого
     // размещения. При ошибке откатывает уже применённые изменения.
     bool applyBrickGeometryPlan(const std::vector<BrickGeometryUpdate>& updates);
@@ -97,8 +101,7 @@ public:
     // Возвращает значение или fallback, если ключ не найден / произошла ошибка.
     std::string getSetting(const std::string& key, const std::string& fallback = {});
 
-    // Все сниппеты с тегами: по ручному порядку добавления, при равенстве —
-    // по частоте (use_count DESC), затем новые выше.
+    // Все активные сниппеты с тегами в порядке добавления (id).
     std::vector<Snippet> getAll();
     // Регистронезависимый поиск подстроки по названию и телу (ASCII + русская кириллица).
     std::vector<Snippet> search(const std::string& query);
@@ -116,13 +119,22 @@ private:
                     BrickGeometry geometry, BrickStyle style,
                     const std::string& command_separator = " ");
     bool checkBrickPlacement(int bookmark_id, int parent_id, int exclude_id,
-                             const BrickGeometry& geometry);
+                             const BrickGeometry& geometry,
+                             const std::vector<int>& ignore_ids = {});
     bool parentIsDescendant(int brick_id, int possible_parent_id);
+    bool nextRootGeometry(int bookmark_id, BrickGeometry& geometry);
+    bool checkChildrenFit(int brick_id, const BrickGeometry& geometry,
+                          const std::vector<int>& ignore_ids = {});
+    bool loadTagsForSnippetIds(
+        const std::vector<int>& snippet_ids,
+        std::unordered_map<int, std::vector<std::string>>& tags);
     std::vector<Snippet> query(const std::string& filter, int bookmark_id = 0, bool trashed = false);
     void rollbackQuietly();
+    bool pruneLogs();
 
     sqlite3* db_ = nullptr;
     int transaction_depth_ = 0;
     bool transaction_aborted_ = false;
+    int log_writes_since_prune_ = 0;
     std::string last_error_;
 };

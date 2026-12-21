@@ -17,6 +17,23 @@ set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+
+# Wayland требует wayland-scanner. Если его нет, не роняем конфигурацию,
+# а собираем GLFW только с X11 (на Wayland-сессии приложение работает через XWayland).
+option(SNIP_ENABLE_WAYLAND "Включить Wayland-бэкенд GLFW при наличии зависимостей" ON)
+if(UNIX AND NOT APPLE)
+    if(NOT SNIP_ENABLE_WAYLAND)
+        set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
+    else()
+        find_program(SNIP_WAYLAND_SCANNER wayland-scanner)
+        if(NOT SNIP_WAYLAND_SCANNER)
+            message(STATUS "wayland-scanner не найден: GLFW Wayland-бэкенд отключён")
+            set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
+        else()
+            set(GLFW_BUILD_WAYLAND ON CACHE BOOL "" FORCE)
+        endif()
+    endif()
+endif()
 find_package(glfw3 3.3 QUIET)
 if(NOT TARGET glfw)
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/glfw/CMakeLists.txt)
@@ -34,7 +51,7 @@ set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
 if(NOT EXISTS ${IMGUI_DIR}/imgui.cpp)
     FetchContent_Declare(imgui
         GIT_REPOSITORY https://github.com/ocornut/imgui.git
-        GIT_TAG docking GIT_SHALLOW TRUE)
+        GIT_TAG 59cd7cafc206d694cc0564d440778af9940ab4be)
     FetchContent_MakeAvailable(imgui)
     set(IMGUI_DIR ${imgui_SOURCE_DIR})
 endif()
@@ -68,6 +85,22 @@ add_library(snip_core STATIC src/SnippetStore.cpp src/Transfer.cpp src/FileSyste
     src/Platform.cpp)
 target_include_directories(snip_core PUBLIC include)
 target_link_libraries(snip_core PUBLIC sqlite3)
+
+# Fontconfig даёт переносимый поиск системного sans-шрифта с кириллицей.
+# Если его нет, Platform.cpp использует встроенный список путей.
+if(UNIX AND NOT APPLE)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(FONTCONFIG QUIET IMPORTED_TARGET fontconfig)
+    endif()
+    if(TARGET PkgConfig::FONTCONFIG)
+        target_compile_definitions(snip_core PRIVATE SNIP_HAVE_FONTCONFIG=1)
+        target_link_libraries(snip_core PRIVATE PkgConfig::FONTCONFIG)
+        message(STATUS "Fontconfig: включён")
+    else()
+        message(STATUS "Fontconfig не найден: используются стандартные пути шрифтов")
+    endif()
+endif()
 
 add_executable(snip WIN32
     src/main.cpp

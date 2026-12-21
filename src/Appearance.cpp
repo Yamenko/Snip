@@ -89,9 +89,10 @@ void apply(const Settings& a) {
 }
 
 void loadFont(ImGuiIO& io) {
-    for (const char* path : platform::fontPaths()) {
+    for (const std::string& path : platform::fontPaths()) {
         std::error_code ec;
-        if (std::filesystem::exists(path, ec) && io.Fonts->AddFontFromFileTTF(path) != nullptr) {
+        if (std::filesystem::exists(path, ec) &&
+            io.Fonts->AddFontFromFileTTF(path.c_str()) != nullptr) {
             return;
         }
     }

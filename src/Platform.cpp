@@ -2,8 +2,13 @@
 
 #include "Platform.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
+
+#if defined(SNIP_HAVE_FONTCONFIG)
+#include <fontconfig/fontconfig.h>
+#endif
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -35,15 +40,56 @@ const char* glslVersion() {
     return kApple ? "#version 150" : "#version 130";
 }
 
-const std::vector<const char*>& fontPaths() {
-    static const std::vector<const char*> kPaths = {
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        "C:/Windows/Fonts/segoeui.ttf",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-    };
+const std::vector<std::string>& fontPaths() {
+    static const std::vector<std::string> kPaths = [] {
+        std::vector<std::string> paths;
+        auto append = [&paths](const std::string& path) {
+            if (!path.empty() &&
+                std::find(paths.begin(), paths.end(), path) == paths.end()) {
+                paths.push_back(path);
+            }
+        };
+
+#if defined(SNIP_HAVE_FONTCONFIG)
+        if (FcInit() != 0) {
+            for (const char* family : {"DejaVu Sans", "Liberation Sans", "Noto Sans", "sans"}) {
+                FcPattern* pattern =
+                    FcNameParse(reinterpret_cast<const FcChar8*>(family));
+                if (pattern == nullptr) {
+                    continue;
+                }
+                FcConfigSubstitute(nullptr, pattern, FcMatchPattern);
+                FcDefaultSubstitute(pattern);
+                FcPattern* match = FcFontMatch(nullptr, pattern, nullptr);
+                if (match != nullptr) {
+                    FcChar8* file = nullptr;
+                    if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch &&
+                        file != nullptr) {
+                        append(reinterpret_cast<const char*>(file));
+                    }
+                    FcPatternDestroy(match);
+                }
+                FcPatternDestroy(pattern);
+            }
+        }
+#endif
+
+        // Fallback для систем без Fontconfig и нестандартных каталогов.
+        for (const char* path : {
+                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                 "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+                 "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                 "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                 "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+                 "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                 "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+                 "C:/Windows/Fonts/segoeui.ttf",
+                 "/System/Library/Fonts/Supplemental/Arial.ttf",
+             }) {
+            append(path);
+        }
+        return paths;
+    }();
     return kPaths;
 }
 

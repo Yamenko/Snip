@@ -3,6 +3,7 @@
 #pragma once
 
 #include <filesystem>
+#include <string>
 #include <vector>
 
 // Подавляем предупреждения об устаревшем OpenGL на macOS; на других платформах макрос безвреден.
@@ -11,7 +12,7 @@
 namespace platform {
 
 const char* glslVersion();
-const std::vector<const char*>& fontPaths();
+const std::vector<std::string>& fontPaths();
 // Каталог, в котором находится исполняемый файл приложения.
 std::filesystem::path executableDirectory();
 
