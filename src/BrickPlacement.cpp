@@ -143,8 +143,8 @@ BrickDropPlan planBrickDrop(const std::vector<Brick>& roots, int dragged_id,
 }
 
 std::optional<BrickGeometry> nearestFreeGeometry(const std::vector<BrickGeometry>& occupied,
-                                                 const BrickGeometry& desired,
-                                                 int bounds_width, int bounds_height) {
+                                                  const BrickGeometry& desired,
+                                                  int bounds_width, int bounds_height) {
     if (bounds_width <= 0 || bounds_height <= 0 ||
         desired.width < kBrickMinWidth || desired.height < kBrickMinHeight ||
         desired.width > bounds_width || desired.height > bounds_height) {
@@ -152,79 +152,115 @@ std::optional<BrickGeometry> nearestFreeGeometry(const std::vector<BrickGeometry
     }
     const int max_x = bounds_width - desired.width;
     const int max_y = bounds_height - desired.height;
-    const int center_x = std::clamp(desired.x, 0, max_x);
-    const int center_y = std::clamp(desired.y, 0, max_y);
+
+    // Для нижнего левого угла движущегося прямоугольника каждое препятствие
+    // запрещает целочисленный прямоугольник [x_lo;x_hi] × [y_lo;y_hi].
+    // Вне этих прямоугольников кирпич гарантированно не пересекается.
+    struct Forbidden {
+        int x_lo;
+        int x_hi;
+        int y_lo;
+        int y_hi;
+    };
+    std::vector<Forbidden> forbidden;
+    std::vector<int> x_edges{0, max_x + 1};
+    forbidden.reserve(occupied.size());
+    x_edges.reserve(occupied.size() * 2 + 2);
+    for (const BrickGeometry& other : occupied) {
+        if (other.width <= 0 || other.height <= 0) {
+            continue;
+        }
+        const int x_lo = static_cast<int>(std::max<long long>(
+            0, static_cast<long long>(other.x) - desired.width + 1));
+        const int x_hi = static_cast<int>(std::min<long long>(
+            max_x, static_cast<long long>(other.x) + other.width - 1));
+        const int y_lo = static_cast<int>(std::max<long long>(
+            0, static_cast<long long>(other.y) - desired.height + 1));
+        const int y_hi = static_cast<int>(std::min<long long>(
+            max_y, static_cast<long long>(other.y) + other.height - 1));
+        if (x_lo > x_hi || y_lo > y_hi) {
+            continue;
+        }
+        forbidden.push_back({x_lo, x_hi, y_lo, y_hi});
+        x_edges.push_back(x_lo);
+        x_edges.push_back(x_hi + 1);
+    }
+    std::sort(x_edges.begin(), x_edges.end());
+    x_edges.erase(std::unique(x_edges.begin(), x_edges.end()), x_edges.end());
 
     std::optional<BrickGeometry> best;
     long long best_distance = 0;
     auto consider = [&](int x, int y) {
-        BrickGeometry candidate = desired;
-        candidate.x = x;
-        candidate.y = y;
-        for (const BrickGeometry& other : occupied) {
-            if (overlaps(candidate, other)) {
-                return;
-            }
-        }
-        const long long dx = x - desired.x;
-        const long long dy = y - desired.y;
+        const long long dx = static_cast<long long>(x) - desired.x;
+        const long long dy = static_cast<long long>(y) - desired.y;
         const long long distance = dx * dx + dy * dy;
         if (!best.has_value() || distance < best_distance ||
             (distance == best_distance &&
              (y < best->y || (y == best->y && x < best->x)))) {
-            best = candidate;
+            best = desired;
+            best->x = x;
+            best->y = y;
             best_distance = distance;
         }
     };
 
-    // Расширяем квадрат вокруг желаемой клетки. Как только найден кандидат,
-    // дальние кольца можно не смотреть: их нижняя граница расстояния уже
-    // не лучше найденной. Это заменяет полный перебор bounds_width*bounds_height.
-    const int max_radius = std::max(
-        std::max(center_x, max_x - center_x),
-        std::max(center_y, max_y - center_y));
-    for (int radius = 0;; ++radius) {
-        const int x0 = std::max(0, center_x - radius);
-        const int x1 = std::min(max_x, center_x + radius);
-        const int y0 = std::max(0, center_y - radius);
-        const int y1 = std::min(max_y, center_y + radius);
+    // Между соседними x_edges набор активных препятствий постоянен. Значит,
+    // оптимальный x в этом отрезке — ближайший к desired.x, а оптимальный y
+    // ищется среди свободных интервалов по y. Площадь bounds больше не
+    // перебирается: число итераций зависит только от числа препятствий.
+    for (std::size_t i = 0; i + 1 < x_edges.size(); ++i) {
+        const int segment_lo = x_edges[i];
+        const int segment_hi = x_edges[i + 1] - 1;
+        if (segment_lo > segment_hi) {
+            continue;
+        }
+        const int x = std::clamp(desired.x, segment_lo, segment_hi);
 
-        if (center_y - radius >= 0) {
-            for (int x = x0; x <= x1; ++x) {
-                consider(x, center_y - radius);
+        std::vector<std::pair<int, int>> intervals;
+        for (const Forbidden& item : forbidden) {
+            if (item.x_lo <= x && x <= item.x_hi) {
+                intervals.emplace_back(item.y_lo, item.y_hi);
             }
         }
-        if (radius > 0 && center_y + radius <= max_y) {
-            for (int x = x0; x <= x1; ++x) {
-                consider(x, center_y + radius);
+        std::sort(intervals.begin(), intervals.end());
+        int free_from = 0;
+        for (const auto& [busy_lo, busy_hi] : intervals) {
+            if (free_from < busy_lo) {
+                consider(x, std::clamp(desired.y, free_from, busy_lo - 1));
             }
-        }
-        for (int y = y0; y <= y1; ++y) {
-            // Верхняя и нижняя стороны уже обработаны выше. На границах
-            // диапазона они могут отсутствовать, поэтому боковые стороны
-            // обязаны включать угловые клетки.
-            if (y == center_y - radius || y == center_y + radius) {
-                continue;
-            }
-            if (center_x - radius >= 0) {
-                consider(center_x - radius, y);
-            }
-            if (radius > 0 && center_x + radius <= max_x) {
-                consider(center_x + radius, y);
-            }
-        }
-
-        if (best.has_value()) {
-            const long long next_ring = static_cast<long long>(radius + 1) * (radius + 1);
-            if (best_distance <= next_ring) {
+            free_from = std::max(free_from, busy_hi + 1);
+            if (free_from > max_y) {
                 break;
             }
         }
-        if (radius >= max_radius) {
-            break;
+        if (free_from <= max_y) {
+            consider(x, std::clamp(desired.y, free_from, max_y));
         }
     }
     return best;
+}
+
+std::unordered_set<int> visibleBrickIds(
+    const std::vector<Brick>& roots,
+    const std::unordered_set<int>& matching_snippet_ids) {
+    std::unordered_set<int> visible;
+    auto visit = [&](auto&& self, const Brick& brick) -> bool {
+        bool show = brick.snippet_id > 0 &&
+                    matching_snippet_ids.count(brick.snippet_id) != 0;
+        for (const Brick& child : brick.children) {
+            if (self(self, child)) {
+                show = true;
+            }
+        }
+        if (show) {
+            visible.insert(brick.id);
+        }
+        return show;
+    };
+    for (const Brick& root : roots) {
+        visit(visit, root);
+    }
+    return visible;
 }
 
 std::optional<BrickGeometry> fitDropGeometry(const std::vector<Brick>& roots,

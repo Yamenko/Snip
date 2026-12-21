@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace localization {
@@ -313,12 +314,24 @@ private:
 };
 
 bool loadLanguageFile(const std::filesystem::path& path, LanguageData& out, std::string& error) {
+    std::error_code ec;
+    const std::uintmax_t file_size = std::filesystem::file_size(path, ec);
+    if (ec) {
+        error = "не удалось определить размер файла языка: " + path.u8string();
+        return false;
+    }
+    if (file_size > kMaxLanguageFileBytes) {
+        error = "файл языка слишком большой: " + path.u8string();
+        return false;
+    }
     std::ifstream file(path, std::ios::binary);
     if (!file) {
         error = "не удалось открыть файл языка: " + path.u8string();
         return false;
     }
-    std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::string text;
+    text.reserve(static_cast<std::size_t>(file_size));
+    text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
     if (text.size() > kMaxLanguageFileBytes) {
         error = "файл языка слишком большой: " + path.u8string();
         return false;
@@ -407,7 +420,12 @@ const char* Catalog::text(const char* source) const noexcept {
 
 std::filesystem::path defaultDirectory() {
     const std::filesystem::path executable_dir = platform::executableDirectory();
-    return (executable_dir.empty() ? std::filesystem::current_path() : executable_dir) / "langs";
+    if (!executable_dir.empty()) {
+        return executable_dir / "langs";
+    }
+    std::error_code ec;
+    const std::filesystem::path cwd = std::filesystem::current_path(ec);
+    return (ec ? std::filesystem::path(".") : cwd) / "langs";
 }
 
 } // namespace localization

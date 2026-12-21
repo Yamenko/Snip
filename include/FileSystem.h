@@ -14,4 +14,8 @@ std::string defaultDatabasePath();
 // При ошибке возвращает false и заполняет error.
 bool replaceAtomically(const std::string& source, const std::string& target, std::string& error);
 
+// POSIX: ограничивает доступ владельцем (файл — 0600, каталог — 0700).
+// На Windows полагаемся на ACL пользовательского профиля и ничего не меняем.
+bool restrictToOwner(const std::string& path, bool directory, std::string& error);
+
 } // namespace file

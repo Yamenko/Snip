@@ -2,6 +2,7 @@
 
 #include "FileSystem.h"
 #include "Gui.h"
+#include "Platform.h"
 #include "SnippetStore.h"
 #include "UI.h"
 #include "Window.h"
@@ -15,7 +16,7 @@ int main() {
     // 1. Подсистема окон.
     GlfwRuntime glfw;
     if (!glfw.ready()) {
-        std::fprintf(stderr, "Не удалось инициализировать GLFW\n");
+        platform::showFatalError("Не удалось инициализировать GLFW");
         return EXIT_FAILURE;
     }
 
@@ -30,13 +31,13 @@ int main() {
     std::string error;
     std::unique_ptr<Window> window = Window::create(loadWindowState(store), error);
     if (!window) {
-        std::fprintf(stderr, "%s\n", error.c_str());
+        platform::showFatalError(error);
         return EXIT_FAILURE;
     }
 
     GuiSession gui;
     if (!gui.initialize(*window, error)) {
-        std::fprintf(stderr, "%s\n", error.c_str());
+        platform::showFatalError(error);
         return EXIT_FAILURE;
     }
 
@@ -51,7 +52,10 @@ int main() {
     }
 
     // 5. Сохраняем состояние; остальные ресурсы освобождаются в обратном порядке.
-    window->saveState(store);
+    if (!window->saveState(store) && store.isOpen()) {
+        const std::string error = store.lastError();
+        store.addLog("window", "Не удалось сохранить геометрию окна: " + error, true);
+    }
     if (store.isOpen()) {
         store.addLog("app", "Выход из приложения");
     }

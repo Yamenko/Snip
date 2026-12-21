@@ -3,10 +3,45 @@
 #pragma once
 
 #include <charconv>
+#include <cstddef>
 #include <string>
 #include <string_view>
 
 namespace strutil {
+
+// Лимиты пользовательских полей. Это ограничение прототипа, а не схемы БД:
+// SQLite хранит TEXT произвольной длины, поэтому проверка выполняется в коде.
+inline constexpr std::size_t kMaxSnippetTitleLength = 256;
+inline constexpr std::size_t kMaxSnippetBodyLength = 2048;
+inline constexpr std::size_t kMaxBrickCommentLength = 1024;
+
+// Количество Unicode code points в UTF-8. Для невалитной последовательности
+// каждый байт, не являющийся continuation-байтом, считается отдельным символом.
+inline std::size_t utf8Length(std::string_view value) {
+    std::size_t length = 0;
+    for (const unsigned char byte : value) {
+        if ((byte & 0xC0u) != 0x80u) {
+            ++length;
+        }
+    }
+    return length;
+}
+
+// Префикс не длиннее max_length code points, не разрывая UTF-8 последовательность.
+inline std::string utf8Prefix(std::string_view value, std::size_t max_length) {
+    std::size_t length = 0;
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        const auto byte = static_cast<unsigned char>(value[i]);
+        if ((byte & 0xC0u) == 0x80u) {
+            continue;
+        }
+        if (length == max_length) {
+            return std::string(value.substr(0, i));
+        }
+        ++length;
+    }
+    return std::string(value);
+}
 
 inline std::string trim(std::string_view value) {
     const auto begin = value.find_first_not_of(" \t\n\r\f\v");

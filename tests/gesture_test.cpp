@@ -4,7 +4,10 @@
 #include "Brick.h"
 #include "BrickCommand.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <optional>
+#include <vector>
 
 namespace {
 
@@ -19,6 +22,50 @@ int failures = 0;
             std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); \
         }                                                                          \
     } while (false)
+
+bool testOverlaps(const BrickGeometry& a, const BrickGeometry& b) {
+    return a.x < b.x + b.width && b.x < a.x + a.width &&
+           a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+std::optional<BrickGeometry> bruteNearest(const std::vector<BrickGeometry>& occupied,
+                                          const BrickGeometry& desired,
+                                          int bounds_width, int bounds_height) {
+    if (bounds_width <= 0 || bounds_height <= 0 ||
+        desired.width < kBrickMinWidth || desired.height < kBrickMinHeight ||
+        desired.width > bounds_width || desired.height > bounds_height) {
+        return std::nullopt;
+    }
+    std::optional<BrickGeometry> best;
+    long long best_distance = 0;
+    for (int y = 0; y <= bounds_height - desired.height; ++y) {
+        for (int x = 0; x <= bounds_width - desired.width; ++x) {
+            BrickGeometry candidate = desired;
+            candidate.x = x;
+            candidate.y = y;
+            bool free = true;
+            for (const BrickGeometry& other : occupied) {
+                if (testOverlaps(candidate, other)) {
+                    free = false;
+                    break;
+                }
+            }
+            if (!free) {
+                continue;
+            }
+            const long long dx = static_cast<long long>(x) - desired.x;
+            const long long dy = static_cast<long long>(y) - desired.y;
+            const long long distance = dx * dx + dy * dy;
+            if (!best.has_value() || distance < best_distance ||
+                (distance == best_distance &&
+                 (y < best->y || (y == best->y && x < best->x)))) {
+                best = candidate;
+                best_distance = distance;
+            }
+        }
+    }
+    return best;
+}
 
 } // namespace
 
@@ -321,6 +368,77 @@ int main() {
     command_ids.clear();
     CHECK(composeBrickCommand(empty_command, command_ids).empty());
     CHECK(command_ids.empty());
+
+    // Регрессия: раньше желаемая точка вне bounds приводила к перебору почти
+    // всей площади 1 000 000 × 1 000 000.
+    const auto far = nearestFreeGeometry({}, {-1000000, -1000000, 8, 4},
+                                         1000000, 1000000);
+    CHECK(far.has_value() && far->x == 0 && far->y == 0);
+
+    // Случайное сравнение с полным перебором на маленьких bounds.
+    unsigned rng = 123456789u;
+    auto random_value = [&]() {
+        rng = rng * 1664525u + 1013904223u;
+        return rng;
+    };
+    for (int tc = 0; tc < 500; ++tc) {
+        const int bounds_w = 8 + static_cast<int>(random_value() % 40);
+        const int bounds_h = 4 + static_cast<int>(random_value() % 30);
+        BrickGeometry desired;
+        desired.width = std::min(bounds_w, 8 + static_cast<int>(random_value() % 8));
+        desired.height = std::min(bounds_h, 4 + static_cast<int>(random_value() % 6));
+        desired.x = static_cast<int>(random_value() % 80) - 30;
+        desired.y = static_cast<int>(random_value() % 60) - 20;
+        std::vector<BrickGeometry> occupied;
+        const int count = static_cast<int>(random_value() % 8);
+        for (int i = 0; i < count; ++i) {
+            BrickGeometry other;
+            other.x = static_cast<int>(random_value() % (bounds_w + 10)) - 5;
+            other.y = static_cast<int>(random_value() % (bounds_h + 10)) - 5;
+            other.width = 1 + static_cast<int>(random_value() % 15);
+            other.height = 1 + static_cast<int>(random_value() % 10);
+            occupied.push_back(other);
+        }
+        const auto fast = nearestFreeGeometry(occupied, desired, bounds_w, bounds_h);
+        const auto slow = bruteNearest(occupied, desired, bounds_w, bounds_h);
+        CHECK(fast.has_value() == slow.has_value());
+        if (fast.has_value() && slow.has_value()) {
+            CHECK(fast->x == slow->x && fast->y == slow->y);
+        }
+    }
+
+    // Однопроходная фильтрация дерева поиска.
+    Brick visible_root;
+    visible_root.id = 1;
+    visible_root.snippet_id = 10;
+    Brick visible_child;
+    visible_child.id = 2;
+    visible_child.parent_id = 1;
+    visible_child.snippet_id = 20;
+    Brick visible_grandchild;
+    visible_grandchild.id = 3;
+    visible_grandchild.parent_id = 2;
+    visible_grandchild.snippet_id = 30;
+    Brick hidden_sibling;
+    hidden_sibling.id = 4;
+    hidden_sibling.parent_id = 1;
+    hidden_sibling.snippet_id = 40;
+    visible_child.children.push_back(visible_grandchild);
+    visible_root.children = {visible_child, hidden_sibling};
+    Brick other_root;
+    other_root.id = 5;
+    other_root.snippet_id = 50;
+    const std::vector<Brick> visibility_tree{visible_root, other_root};
+    auto visible = visibleBrickIds(visibility_tree, {30});
+    CHECK(visible.size() == 3);
+    CHECK(visible.count(1) == 1 && visible.count(2) == 1 && visible.count(3) == 1);
+    CHECK(visible.count(4) == 0 && visible.count(5) == 0);
+    visible = visibleBrickIds(visibility_tree, {10});
+    CHECK(visible.size() == 1 && visible.count(1) == 1);
+    visible = visibleBrickIds(visibility_tree, {20, 50});
+    CHECK(visible.size() == 3);
+    CHECK(visible.count(1) == 1 && visible.count(2) == 1 && visible.count(5) == 1);
+    CHECK(visibleBrickIds(visibility_tree, {}).empty());
 
     if (failures == 0) {
         std::printf("Gesture: OK (%d проверок)\n", checks);

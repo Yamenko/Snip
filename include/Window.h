@@ -49,7 +49,8 @@ public:
     static void pollEvents();
     bool shouldClose() const noexcept;
     float contentScale() const noexcept;
-    void saveState(SnippetStore& store) const;
+    // Атомарно сохраняет геометрию. false — настройки не записаны.
+    bool saveState(SnippetStore& store) const;
 
 private:
     explicit Window(GLFWwindow* handle) noexcept : handle_(handle) {}

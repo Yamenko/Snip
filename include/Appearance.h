@@ -16,7 +16,8 @@ struct Settings {
 
 // Загрузка/сохранение в settings (ui_bg, ui_text, ui_font_size).
 Settings load(SnippetStore& store);
-void save(SnippetStore& store, const Settings& settings);
+// Атомарно сохраняет все три настройки. false — ни одна настройка не изменена.
+bool save(SnippetStore& store, const Settings& settings);
 
 // Применяет цвета и размер шрифта к текущему ImGuiStyle.
 void apply(const Settings& settings);

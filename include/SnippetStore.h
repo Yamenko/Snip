@@ -105,6 +105,9 @@ public:
     std::vector<Snippet> getAll();
     // Регистронезависимый поиск подстроки по названию и телу (ASCII + русская кириллица).
     std::vector<Snippet> search(const std::string& query);
+    // Поиск только среди сниппетов, находящихся в корзине (включая потомков
+    // удалённых кирпичей и содержимое удалённых закладок).
+    std::vector<Snippet> searchTrash(const std::string& query);
 
     const std::string& lastError() const { return last_error_; }
 

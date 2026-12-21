@@ -3,6 +3,7 @@
 
 #include "SnippetStore.h"
 
+#include "FileSystem.h"
 #include "Text.h"
 
 #include <sqlite3.h>
@@ -213,6 +214,15 @@ bool validStyle(const BrickStyle& style) {
     return style.corner_radius >= 0 && style.corner_radius <= kBrickMaxRadius;
 }
 
+bool validSnippetText(const std::string& title, const std::string& body) {
+    return strutil::utf8Length(title) <= strutil::kMaxSnippetTitleLength &&
+           strutil::utf8Length(body) <= strutil::kMaxSnippetBodyLength;
+}
+
+bool validBrickComment(const std::string& comment) {
+    return strutil::utf8Length(comment) <= strutil::kMaxBrickCommentLength;
+}
+
 bool validCommandSeparator(const std::string& separator) {
     if (separator.empty() || separator.size() > 64) {
         return false;
@@ -328,6 +338,14 @@ bool SnippetStore::init(const std::string& db_path) {
     }
     db_ = db;
     sqlite3_busy_timeout(db_, 5000);
+    if (!db_path.empty() && db_path != ":memory:") {
+        std::string permission_error;
+        if (!file::restrictToOwner(db_path, false, permission_error)) {
+            last_error_ = "Не удалось ограничить права на файл БД: " + permission_error;
+            close();
+            return false;
+        }
+    }
 
     if (!exec("PRAGMA foreign_keys = ON;")) {
         close();
@@ -708,6 +726,10 @@ int SnippetStore::insertBrick(int bookmark_id, int snippet_id, int parent_id,
         last_error_ = "Некорректное скругление кирпича";
         return -1;
     }
+    if (!validBrickComment(style.comment)) {
+        last_error_ = "Комментарий кирпича длиннее 1024 символов";
+        return -1;
+    }
     if (!validCommandSeparator(command_separator)) {
         last_error_ = "Некорректный разделитель команд";
         return -1;
@@ -793,6 +815,10 @@ int SnippetStore::add(const std::string& title, const std::string& body,
         last_error_ = "Название и тело команды не могут быть пустыми";
         return -1;
     }
+    if (!validSnippetText(title, body)) {
+        last_error_ = "Название длиннее 256 или тело команды длиннее 2048 символов";
+        return -1;
+    }
     if (!beginWrite()) {
         return -1;
     }
@@ -843,6 +869,10 @@ bool SnippetStore::update(int id, const std::string& title, const std::string& b
     }
     if (strutil::trim(title).empty() || body.empty()) {
         last_error_ = "Название и тело команды не могут быть пустыми";
+        return false;
+    }
+    if (!validSnippetText(title, body)) {
+        last_error_ = "Название длиннее 256 или тело команды длиннее 2048 символов";
         return false;
     }
     if (!beginWrite()) {
@@ -1216,34 +1246,68 @@ bool SnippetStore::linkBookmark(int bookmark_id, int snippet_id) {
     if (!ensureOpen()) {
         return false;
     }
+    if (bookmark_id <= 0) {
+        last_error_ = "Некорректная закладка";
+        return false;
+    }
+    {
+        Stmt bookmark(db_, "SELECT 1 FROM bookmarks WHERE id = ? AND deleted_at = 0;");
+        bookmark.bind(1, static_cast<sqlite3_int64>(bookmark_id));
+        if (!bookmark || bookmark.step() != SQLITE_ROW) {
+            last_error_ = "Закладка не найдена";
+            return false;
+        }
+    }
+    {
+        Stmt snippet(db_, "SELECT 1 FROM snippets WHERE id = ?;");
+        snippet.bind(1, static_cast<sqlite3_int64>(snippet_id));
+        if (!snippet || snippet.step() != SQLITE_ROW) {
+            last_error_ = "Сниппет не найден";
+            return false;
+        }
+    }
+
+    // snippet_id уникален, поэтому достаточно одной строки независимо от того,
+    // активен кирпич или находится в корзине. Раньше trashed-кирпич не находился,
+    // и повторный INSERT падал на UNIQUE(bricks.snippet_id).
+    int existing_bookmark = 0;
+    bool brick_deleted = false;
+    bool bookmark_deleted = false;
+    {
+        Stmt existing(db_, "SELECT b.bookmark_id, b.deleted_at, bm.deleted_at "
+                           "FROM bricks b JOIN bookmarks bm ON bm.id = b.bookmark_id "
+                           "WHERE b.snippet_id = ?;");
+        existing.bind(1, static_cast<sqlite3_int64>(snippet_id));
+        if (!existing) {
+            return sqlError("Не удалось проверить привязку сниппета");
+        }
+        const int rc = existing.step();
+        if (rc == SQLITE_ROW) {
+            existing_bookmark = sqlite3_column_int(existing.s, 0);
+            brick_deleted = sqlite3_column_int64(existing.s, 1) != 0;
+            bookmark_deleted = sqlite3_column_int64(existing.s, 2) != 0;
+        } else if (rc != SQLITE_DONE) {
+            return sqlError("Не удалось проверить привязку сниппета");
+        }
+    }
+    if (existing_bookmark != 0) {
+        if (brick_deleted || bookmark_deleted) {
+            last_error_ = "Сниппет находится в корзине";
+            return false;
+        }
+        if (existing_bookmark == bookmark_id) {
+            return true;
+        }
+        last_error_ = "Сниппет уже привязан к другой закладке";
+        return false;
+    }
+
     if (!beginWrite()) {
         return false;
     }
-    bool ok = true;
-    {
-        Stmt existing(db_, "SELECT bookmark_id FROM bricks WHERE snippet_id = ? AND deleted_at = 0 "
-                           "AND bookmark_id IN (SELECT id FROM bookmarks WHERE deleted_at = 0);");
-        existing.bind(1, static_cast<sqlite3_int64>(snippet_id));
-        if (!existing) {
-            sqlError("Не удалось проверить привязку сниппета");
-            ok = false;
-        } else {
-            const int rc = existing.step();
-            if (rc == SQLITE_ROW) {
-                ok = sqlite3_column_int(existing.s, 0) == bookmark_id;
-                if (!ok) {
-                    last_error_ = "Сниппет уже привязан к другой закладке";
-                }
-            } else if (rc != SQLITE_DONE) {
-                sqlError("Не удалось проверить привязку сниппета");
-                ok = false;
-            } else {
-                BrickGeometry geometry;
-                ok = nextRootGeometry(bookmark_id, geometry) &&
-                     insertBrick(bookmark_id, snippet_id, 0, geometry, {}) > 0;
-            }
-        }
-    }
+    BrickGeometry geometry;
+    bool ok = nextRootGeometry(bookmark_id, geometry) &&
+              insertBrick(bookmark_id, snippet_id, 0, geometry, {}) > 0;
     if (ok) {
         ok = commitWrite();
     }
@@ -1550,6 +1614,10 @@ int SnippetStore::addBrick(const BrickDraft& draft) {
         last_error_ = "Название и тело команды не могут быть пустыми";
         return -1;
     }
+    if (has_snippet && !validSnippetText(draft.title, draft.body)) {
+        last_error_ = "Название длиннее 256 или тело команды длиннее 2048 символов";
+        return -1;
+    }
     if (!beginWrite()) {
         return -1;
     }
@@ -1844,6 +1912,10 @@ bool SnippetStore::setBrickStyle(int brick_id, BrickStyle style) {
         last_error_ = "Некорректное скругление кирпича";
         return false;
     }
+    if (!validBrickComment(style.comment)) {
+        last_error_ = "Комментарий кирпича длиннее 1024 символов";
+        return false;
+    }
     Stmt up(db_, "UPDATE bricks SET color = ?, corner_radius = ?, comment = ? "
                  "WHERE id = ? AND deleted_at = 0 AND bookmark_id IN "
                  "(SELECT id FROM bookmarks WHERE deleted_at = 0);");
@@ -1869,6 +1941,10 @@ bool SnippetStore::setBrickProperties(int brick_id, BrickStyle style,
     }
     if (!validStyle(style)) {
         last_error_ = "Некорректное скругление кирпича";
+        return false;
+    }
+    if (!validBrickComment(style.comment)) {
+        last_error_ = "Комментарий кирпича длиннее 1024 символов";
         return false;
     }
     if (!validCommandSeparator(command_separator)) {
@@ -1921,7 +1997,8 @@ bool SnippetStore::moveBrick(int brick_id, int new_parent_id, BrickGeometry geom
             const int bookmark_id = sqlite3_column_int(brick.s, 0);
             const int old_parent_id = sqlite3_column_int(brick.s, 1);
             int position = sqlite3_column_int(brick.s, 2);
-            ok = checkBrickPlacement(bookmark_id, new_parent_id, brick_id, geometry);
+            ok = checkBrickPlacement(bookmark_id, new_parent_id, brick_id, geometry) &&
+                checkChildrenFit(brick_id, geometry);
             if (ok && old_parent_id != new_parent_id) {
                 Stmt next(db_, "SELECT COALESCE(MAX(position) + 1, 0) FROM bricks "
                                "WHERE bookmark_id = ? AND COALESCE(parent_id, 0) = ? "
@@ -2003,7 +2080,8 @@ bool SnippetStore::restoreBrick(int brick_id) {
             const int parent_id = sqlite3_column_int(brick.s, 1);
             const BrickGeometry geometry{sqlite3_column_int(brick.s, 2), sqlite3_column_int(brick.s, 3),
                                          sqlite3_column_int(brick.s, 4), sqlite3_column_int(brick.s, 5)};
-            ok = checkBrickPlacement(bookmark_id, parent_id, brick_id, geometry);
+            ok = checkBrickPlacement(bookmark_id, parent_id, brick_id, geometry) &&
+                checkChildrenFit(brick_id, geometry);
             if (ok) {
                 Stmt up(db_, "UPDATE bricks SET deleted_at = 0 WHERE id = ?;");
                 up.bind(1, static_cast<sqlite3_int64>(brick_id));
@@ -2106,6 +2184,10 @@ std::vector<Snippet> SnippetStore::search(const std::string& query_text) {
     return query(query_text);
 }
 
+std::vector<Snippet> SnippetStore::searchTrash(const std::string& query_text) {
+    return query(query_text, 0, true);
+}
+
 std::vector<Snippet> SnippetStore::query(const std::string& filter, int bookmark_id, bool trashed) {
     last_error_.clear();
     std::vector<Snippet> out;
@@ -2137,9 +2219,17 @@ std::vector<Snippet> SnippetStore::query(const std::string& filter, int bookmark
         )SQL";
     } else if (bookmark_id > 0) {
         sql = R"SQL(
+            WITH RECURSIVE
+            hidden(id) AS (
+                SELECT b.id FROM bricks b JOIN bookmarks bm ON bm.id = b.bookmark_id
+                WHERE b.deleted_at > 0 OR bm.deleted_at > 0
+                UNION
+                SELECT b.id FROM bricks b JOIN hidden h ON b.parent_id = h.id
+            )
             SELECT s.id, s.title, s.body, s.created_at, s.last_used, s.use_count
             FROM snippets s JOIN bricks b ON b.snippet_id = s.id
             WHERE b.bookmark_id = ?2 AND b.deleted_at = 0
+              AND b.id NOT IN (SELECT id FROM hidden)
               AND EXISTS (SELECT 1 FROM bookmarks bm WHERE bm.id = b.bookmark_id AND bm.deleted_at = 0)
               AND (?1 = '' OR snip_contains(s.title, ?1) OR snip_contains(s.body, ?1))
             ORDER BY b.position, b.id;
@@ -2147,11 +2237,18 @@ std::vector<Snippet> SnippetStore::query(const std::string& filter, int bookmark
         bind_bookmark = true;
     } else {
         sql = R"SQL(
+            WITH RECURSIVE
+            hidden(id) AS (
+                SELECT b.id FROM bricks b JOIN bookmarks bm ON bm.id = b.bookmark_id
+                WHERE b.deleted_at > 0 OR bm.deleted_at > 0
+                UNION
+                SELECT b.id FROM bricks b JOIN hidden h ON b.parent_id = h.id
+            )
             SELECT s.id, s.title, s.body, s.created_at, s.last_used, s.use_count FROM snippets s
             WHERE (?1 = '' OR snip_contains(s.title, ?1) OR snip_contains(s.body, ?1))
               AND NOT EXISTS (
-                  SELECT 1 FROM bricks b JOIN bookmarks bm ON bm.id = b.bookmark_id
-                  WHERE b.snippet_id = s.id AND (b.deleted_at > 0 OR bm.deleted_at > 0)
+                  SELECT 1 FROM bricks b JOIN hidden h ON h.id = b.id
+                  WHERE b.snippet_id = s.id
               )
             ORDER BY s.id;
         )SQL";

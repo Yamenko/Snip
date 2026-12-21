@@ -18,6 +18,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -501,6 +503,410 @@ std::uint32_t colorField(const JsonValue& obj, const char* key) {
         intField(obj, key, 0), 0, static_cast<std::int64_t>(0xFFFFFFFFu)));
 }
 
+
+// --- Индекс дерева для импорта -------------------------------------------------
+// Импорт не должен перечитывать всё дерево на каждый узел. Индекс хранит узлы,
+// детей, быстрый поиск одинаковых пустых кирпичей и пространственную hash-сетку
+// для проверки пересечений. Это убирает O(N^2) обходы и запросы к БД.
+
+struct IndexedBrick {
+    int id = 0;
+    int parent_id = 0;
+    int snippet_id = 0;
+    BrickGeometry geometry;
+    BrickStyle style;
+    std::string command_separator;
+};
+
+struct EmptyBrickKey {
+    int parent_id = 0;
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    std::uint32_t color = 0;
+    int corner_radius = 0;
+    std::string comment;
+    std::string command_separator;
+
+    bool operator<(const EmptyBrickKey& other) const {
+        return std::tie(parent_id, x, y, width, height, color, corner_radius,
+                        comment, command_separator) <
+               std::tie(other.parent_id, other.x, other.y, other.width, other.height,
+                        other.color, other.corner_radius, other.comment,
+                        other.command_separator);
+    }
+};
+
+EmptyBrickKey emptyBrickKey(int parent_id, const BrickGeometry& geometry,
+                            const BrickStyle& style,
+                            const std::string& command_separator) {
+    return EmptyBrickKey{parent_id, geometry.x, geometry.y, geometry.width,
+                         geometry.height, style.color, style.corner_radius,
+                         style.comment, command_separator};
+}
+
+bool boxesOverlap(const BrickGeometry& a, const BrickGeometry& b) {
+    return a.x < b.x + b.width && b.x < a.x + a.width &&
+           a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+class SpatialGrid {
+public:
+    void insert(int id, const BrickGeometry& geometry) {
+        boxes_[id] = geometry;
+        if (cellCount(geometry) > kMaxCellsPerObject) {
+            large_.push_back(id);
+            return;
+        }
+        forEachCell(geometry, [&](const CellKey& key) {
+            cells_[key].push_back(id);
+        });
+    }
+
+    void erase(int id) {
+        const auto found = boxes_.find(id);
+        if (found == boxes_.end()) {
+            return;
+        }
+        const BrickGeometry geometry = found->second;
+        if (cellCount(geometry) > kMaxCellsPerObject) {
+            large_.erase(std::remove(large_.begin(), large_.end(), id), large_.end());
+        } else {
+            forEachCell(geometry, [&](const CellKey& key) {
+                const auto cell = cells_.find(key);
+                if (cell == cells_.end()) {
+                    return;
+                }
+                cell->second.erase(
+                    std::remove(cell->second.begin(), cell->second.end(), id),
+                    cell->second.end());
+            });
+        }
+        boxes_.erase(found);
+    }
+
+    void update(int id, const BrickGeometry& geometry) {
+        erase(id);
+        insert(id, geometry);
+    }
+
+    bool anyOverlap(const BrickGeometry& geometry, int ignore_id,
+                    const std::unordered_map<int, IndexedBrick>& nodes) const {
+        auto overlaps = [&](int id) {
+            if (id == ignore_id) {
+                return false;
+            }
+            const auto found = nodes.find(id);
+            return found != nodes.end() && boxesOverlap(geometry, found->second.geometry);
+        };
+
+        if (cellCount(geometry) > kMaxCellsPerObject) {
+            for (const auto& [id, box] : boxes_) {
+                (void)box;
+                if (overlaps(id)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        for (const int id : large_) {
+            if (overlaps(id)) {
+                return true;
+            }
+        }
+        bool found = false;
+        forEachCell(geometry, [&](const CellKey& key) {
+            if (found) {
+                return;
+            }
+            const auto cell = cells_.find(key);
+            if (cell == cells_.end()) {
+                return;
+            }
+            for (const int id : cell->second) {
+                if (overlaps(id)) {
+                    found = true;
+                    return;
+                }
+            }
+        });
+        return found;
+    }
+
+    private:
+    struct CellKey {
+        int x = 0;
+        int y = 0;
+        bool operator==(const CellKey& other) const {
+            return x == other.x && y == other.y;
+        }
+    };
+    struct CellHash {
+        std::size_t operator()(const CellKey& key) const {
+            const auto x = static_cast<std::uint32_t>(key.x);
+            const auto y = static_cast<std::uint32_t>(key.y);
+            return (static_cast<std::size_t>(x) << 32) ^ y;
+        }
+    };
+
+    static constexpr int kCellSize = 4;
+    static constexpr long long kMaxCellsPerObject = 256;
+
+    static int cellCoord(int value) {
+        return value >= 0 ? value / kCellSize : -((-value + kCellSize - 1) / kCellSize);
+    }
+    static long long cellCount(const BrickGeometry& geometry) {
+        const long long x0 = cellCoord(geometry.x);
+        const long long y0 = cellCoord(geometry.y);
+        const long long x1 = cellCoord(geometry.x + geometry.width - 1);
+        const long long y1 = cellCoord(geometry.y + geometry.height - 1);
+        return (x1 - x0 + 1) * (y1 - y0 + 1);
+    }
+    template <typename Fn>
+    static void forEachCell(const BrickGeometry& geometry, Fn&& fn) {
+        const int x0 = cellCoord(geometry.x);
+        const int y0 = cellCoord(geometry.y);
+        const int x1 = cellCoord(geometry.x + geometry.width - 1);
+        const int y1 = cellCoord(geometry.y + geometry.height - 1);
+        for (int x = x0; x <= x1; ++x) {
+            for (int y = y0; y <= y1; ++y) {
+                fn(CellKey{x, y});
+            }
+        }
+    }
+
+    std::unordered_map<CellKey, std::vector<int>, CellHash> cells_;
+    std::unordered_map<int, BrickGeometry> boxes_;
+    std::vector<int> large_;
+};
+
+class ImportIndex {
+public:
+    void addTree(const std::vector<Brick>& roots) {
+        for (const Brick& root : roots) {
+            addExisting(root);
+        }
+    }
+
+    void addNew(int id, const BrickDraft& draft, int snippet_id) {
+        IndexedBrick node;
+        node.id = id;
+        node.parent_id = draft.parent_id;
+        node.snippet_id = snippet_id;
+        node.geometry = draft.geometry;
+        node.style = draft.style;
+        node.command_separator = draft.command_separator;
+        nodes_.emplace(id, node);
+        children_[draft.parent_id].push_back(id);
+        grids_[draft.parent_id].insert(id, draft.geometry);
+        if (snippet_id == 0) {
+            empty_.emplace(emptyBrickKey(draft.parent_id, draft.geometry,
+                                         draft.style, draft.command_separator),
+                           id);
+        }
+    }
+
+    const IndexedBrick* find(int id) const {
+        const auto found = nodes_.find(id);
+        return found == nodes_.end() ? nullptr : &found->second;
+    }
+
+    std::vector<BrickGeometry> siblingGeometries(int parent_id,
+                                               int exclude_id = 0) const {
+        std::vector<BrickGeometry> out;
+        const auto ids = children_.find(parent_id);
+        if (ids == children_.end()) {
+            return out;
+        }
+        out.reserve(ids->second.size());
+        for (const int id : ids->second) {
+            if (id == exclude_id) {
+                continue;
+            }
+            const auto node = nodes_.find(id);
+            if (node != nodes_.end()) {
+                out.push_back(node->second.geometry);
+            }
+        }
+        return out;
+    }
+
+    bool isFree(int parent_id, const BrickGeometry& geometry,
+                int bounds_width, int bounds_height, int ignore_id = 0) const {
+        if (geometry.width < kBrickMinWidth || geometry.height < kBrickMinHeight ||
+            geometry.width > kBrickMaxSize || geometry.height > kBrickMaxSize ||
+            geometry.x < 0 || geometry.y < 0 ||
+            static_cast<long long>(geometry.x) + geometry.width > bounds_width ||
+            static_cast<long long>(geometry.y) + geometry.height > bounds_height) {
+            return false;
+        }
+        const auto grid = grids_.find(parent_id);
+        return grid == grids_.end() ||
+               !grid->second.anyOverlap(geometry, ignore_id, nodes_);
+    }
+
+    std::optional<BrickGeometry> findFree(int parent_id, const BrickGeometry& desired,
+                                       int bounds_width, int bounds_height,
+                                       int ignore_id = 0) const {
+        if (desired.width < kBrickMinWidth || desired.height < kBrickMinHeight ||
+            desired.width > bounds_width || desired.height > bounds_height ||
+            bounds_width <= 0 || bounds_height <= 0) {
+            return std::nullopt;
+        }
+        if (isFree(parent_id, desired, bounds_width, bounds_height, ignore_id)) {
+            return desired;
+        }
+
+        const int max_x = bounds_width - desired.width;
+        const int max_y = bounds_height - desired.height;
+        const int center_x = std::clamp(desired.x, 0, max_x);
+        const int center_y = std::clamp(desired.y, 0, max_y);
+        BrickGeometry target = desired;
+        target.x = center_x;
+        target.y = center_y;
+        if (isFree(parent_id, target, bounds_width, bounds_height, ignore_id)) {
+            return target;
+        }
+
+        // Быстрый путь для плотных раскладок: кольца вокруг целевой точки.
+        // Первое кольцо, где есть свободная клетка, содержит и ближайшую:
+        // все следующие кольца имеют квадрат расстояния не меньше (r+1)^2,
+        // что больше максимального 2*r^2 в текущем кольце.
+        constexpr long long kMaxRingChecks = 200000;
+        long long checks = 0;
+        bool overflow = false;
+        std::optional<BrickGeometry> best;
+        long long best_distance = 0;
+        auto consider = [&](int x, int y) {
+            if (overflow) {
+                return;
+            }
+            if (++checks > kMaxRingChecks) {
+                overflow = true;
+                return;
+            }
+            BrickGeometry candidate = desired;
+            candidate.x = x;
+            candidate.y = y;
+            if (!isFree(parent_id, candidate, bounds_width, bounds_height, ignore_id)) {
+                return;
+            }
+            const long long dx = static_cast<long long>(x) - center_x;
+            const long long dy = static_cast<long long>(y) - center_y;
+            const long long distance = dx * dx + dy * dy;
+            if (!best.has_value() || distance < best_distance ||
+                (distance == best_distance &&
+                 (y < best->y || (y == best->y && x < best->x)))) {
+                best = candidate;
+                best_distance = distance;
+            }
+        };
+
+        const int max_radius = std::max(
+            std::max(center_x, max_x - center_x),
+            std::max(center_y, max_y - center_y));
+        const auto hint_key = std::make_tuple(
+            parent_id, desired.x, desired.y, desired.width, desired.height,
+            bounds_width, bounds_height, ignore_id);
+        int start_radius = 1;
+        if (const auto hint = radius_hints_.find(hint_key);
+            hint != radius_hints_.end()) {
+            start_radius = std::max(1, hint->second);
+        }
+        for (int radius = start_radius; radius <= max_radius && !overflow; ++radius) {
+            for (int x = center_x - radius; x <= center_x + radius && !overflow; ++x) {
+                consider(x, center_y - radius);
+                consider(x, center_y + radius);
+            }
+            for (int y = center_y - radius + 1;
+                 y <= center_y + radius - 1 && !overflow; ++y) {
+                consider(center_x - radius, y);
+                consider(center_x + radius, y);
+            }
+            if (best.has_value()) {
+                radius_hints_[hint_key] = radius;
+                return best;
+            }
+        }
+        if (!overflow) {
+            radius_hints_[hint_key] = max_radius;
+            return std::nullopt;
+        }
+
+        // Для огромных разреженных bounds кольца невыгодны. Точный алгоритм
+        // по границам препятствий не зависит от площади и завершится быстро.
+        const std::vector<BrickGeometry> occupied =
+            siblingGeometries(parent_id, ignore_id);
+        const auto fallback =
+            nearestFreeGeometry(occupied, target, bounds_width, bounds_height);
+        if (fallback.has_value()) {
+            const int dx = fallback->x > center_x ? fallback->x - center_x
+                                                  : center_x - fallback->x;
+            const int dy = fallback->y > center_y ? fallback->y - center_y
+                                                  : center_y - fallback->y;
+            radius_hints_[hint_key] = std::max(dx, dy);
+        } else {
+            radius_hints_[hint_key] = max_radius;
+        }
+        return fallback;
+    }
+
+    int findEmpty(int parent_id, const BrickDraft& draft) const {
+        const auto found = empty_.find(emptyBrickKey(
+            parent_id, draft.geometry, draft.style, draft.command_separator));
+        return found == empty_.end() ? 0 : found->second;
+    }
+
+    void updateGeometry(int id, const BrickGeometry& geometry) {
+        const auto found = nodes_.find(id);
+        if (found == nodes_.end()) {
+            return;
+        }
+        IndexedBrick& node = found->second;
+        if (node.snippet_id == 0) {
+            empty_.erase(emptyBrickKey(node.parent_id, node.geometry,
+                                       node.style, node.command_separator));
+        }
+        grids_[node.parent_id].update(id, geometry);
+        node.geometry = geometry;
+        if (node.snippet_id == 0) {
+            empty_.emplace(emptyBrickKey(node.parent_id, node.geometry,
+                                         node.style, node.command_separator),
+                           id);
+        }
+    }
+
+private:
+    void addExisting(const Brick& brick) {
+        IndexedBrick node;
+        node.id = brick.id;
+        node.parent_id = brick.parent_id;
+        node.snippet_id = brick.snippet_id;
+        node.geometry = brick.geometry;
+        node.style = brick.style;
+        node.command_separator = brick.command_separator;
+        nodes_.emplace(brick.id, std::move(node));
+        children_[brick.parent_id].push_back(brick.id);
+        grids_[brick.parent_id].insert(brick.id, brick.geometry);
+        if (brick.snippet_id == 0) {
+            empty_.emplace(emptyBrickKey(brick.parent_id, brick.geometry,
+                                         brick.style, brick.command_separator),
+                           brick.id);
+        }
+        for (const Brick& child : brick.children) {
+            addExisting(child);
+        }
+    }
+
+    std::unordered_map<int, IndexedBrick> nodes_;
+    std::unordered_map<int, std::vector<int>> children_;
+    std::map<EmptyBrickKey, int> empty_;
+    std::unordered_map<int, SpatialGrid> grids_;
+    using HintKey = std::tuple<int, int, int, int, int, int, int, int>;
+    mutable std::map<HintKey, int> radius_hints_;
+};
+
 } // namespace
 
 ExportResult exportJson(SnippetStore& store, const std::string& path) try {
@@ -541,6 +947,13 @@ ExportResult exportJson(SnippetStore& store, const std::string& path) try {
     std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
     if (!file) {
         result.error = "Не удалось открыть файл для записи: " + path;
+        return result;
+    }
+    std::string permission_error;
+    if (!file::restrictToOwner(temporary.u8string(), false, permission_error)) {
+        file.close();
+        fs::remove(temporary, ec);
+        result.error = "Не удалось ограничить права на файл экспорта: " + permission_error;
         return result;
     }
     file.write(out.data(), static_cast<std::streamsize>(out.size()));
@@ -643,6 +1056,7 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
             return false;
         }
         std::map<std::string, int> bookmark_ids;
+        std::map<int, ImportIndex> indexes;
         for (const Bookmark& bookmark : existing_bookmarks) {
             bookmark_ids[bookmark.name] = bookmark.id;
         }
@@ -663,6 +1077,7 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                     return false;
                 }
                 bookmark_ids[name] = id;
+                indexes[id] = ImportIndex();
                 ++result.bookmarks_created;
             }
             if (!store.setBookmarkColor(id, color)) {
@@ -694,6 +1109,7 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                 return false;
             }
             indexTree(indexTree, tree, bookmark.id);
+            indexes[bookmark.id].addTree(tree);
         }
         // Сниппеты без кирпича тоже участвуют в проверке дубликатов, но для
         // продолжения обхода потомков у них нет существующего узла.
@@ -704,6 +1120,93 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
             result.error = store.lastError();
             return false;
         }
+
+        // Добавляет кирпич, сохраняя исходную геометрию, если она свободна.
+        // При коллизии ищет ближайшее место через индекс; если родитель мал,
+        // один раз увеличивает его и повторяет размещение. Все изменения
+        // выполняются в общей транзакции импорта.
+        auto addBrickWithFallback = [&](ImportIndex& index, BrickDraft& draft,
+                                        int parent_id) -> int {
+            if (draft.geometry.width < kBrickMinWidth ||
+                draft.geometry.height < kBrickMinHeight ||
+                draft.geometry.width > kBrickMaxSize ||
+                draft.geometry.height > kBrickMaxSize ||
+                draft.style.corner_radius < 0 ||
+                draft.style.corner_radius > kBrickMaxRadius) {
+                return -1;
+            }
+            if (parent_id == 0) {
+                const auto free = index.findFree(
+                    0, draft.geometry, kBrickMaxCoordinate, kBrickMaxCoordinate);
+                if (!free.has_value()) {
+                    return -1;
+                }
+                draft.geometry = *free;
+                return store.addBrick(draft);
+            }
+
+            const IndexedBrick* parent = index.find(parent_id);
+            if (parent == nullptr) {
+                return -1;
+            }
+            const int inner_w = parent->geometry.width - 2 * kBrickPadding;
+            const int inner_h = parent->geometry.height - 2 * kBrickPadding;
+            if (const auto free =
+                    index.findFree(parent_id, draft.geometry, inner_w, inner_h);
+                free.has_value()) {
+                draft.geometry = *free;
+                return store.addBrick(draft);
+            }
+
+            BrickGeometry desired = draft.geometry;
+            desired.x = std::clamp(
+                desired.x, 0,
+                std::max(0, kBrickMaxSize - desired.width - 2 * kBrickPadding));
+            desired.y = std::clamp(
+                desired.y, 0,
+                std::max(0, kBrickMaxSize - desired.height - 2 * kBrickPadding));
+            const int needed_w = desired.x + desired.width + 2 * kBrickPadding;
+            const int needed_h = desired.y + desired.height + 2 * kBrickPadding;
+            if (needed_w > kBrickMaxSize || needed_h > kBrickMaxSize) {
+                return -1;
+            }
+            BrickGeometry grown = parent->geometry;
+            grown.width = std::max(grown.width, needed_w);
+            grown.height = std::max(grown.height, needed_h);
+            if (grown.width == parent->geometry.width &&
+                grown.height == parent->geometry.height) {
+                return -1;
+            }
+
+            int parent_bounds_w = kBrickMaxCoordinate;
+            int parent_bounds_h = kBrickMaxCoordinate;
+            if (parent->parent_id != 0) {
+                const IndexedBrick* grandparent = index.find(parent->parent_id);
+                if (grandparent == nullptr) {
+                    return -1;
+                }
+                parent_bounds_w = grandparent->geometry.width - 2 * kBrickPadding;
+                parent_bounds_h = grandparent->geometry.height - 2 * kBrickPadding;
+            }
+            if (!index.isFree(parent->parent_id, grown,
+                              parent_bounds_w, parent_bounds_h, parent_id)) {
+                return -1;
+            }
+            if (!store.setBrickGeometry(parent_id, grown)) {
+                return -1;
+            }
+            index.updateGeometry(parent_id, grown);
+
+            const auto free = index.findFree(
+                parent_id, desired,
+                grown.width - 2 * kBrickPadding,
+                grown.height - 2 * kBrickPadding);
+            if (!free.has_value()) {
+                return -1;
+            }
+            draft.geometry = *free;
+            return store.addBrick(draft);
+        };
 
         for (const JsonValue& bookmark_value : bookmarks->array) {
             if (bookmark_value.type != JsonValue::Object) {
@@ -724,138 +1227,7 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                                "» нет массива \"bricks\"";
                 return false;
             }
-
-            auto findBrickNode = [](auto&& self, const std::vector<Brick>& nodes,
-                           int id) -> const Brick* {
-                for (const Brick& node : nodes) {
-                    if (node.id == id) {
-                        return &node;
-                    }
-                    if (const Brick* found = self(self, node.children, id)) {
-                        return found;
-                    }
-                }
-                return nullptr;
-            };
-
-            auto collectSiblings = [](auto&& self, const std::vector<Brick>& nodes,
-                              int parent_id, int exclude_id,
-                              std::vector<BrickGeometry>& out) -> void {
-                for (const Brick& node : nodes) {
-                    if (node.parent_id == parent_id && node.id != exclude_id) {
-                        out.push_back(node.geometry);
-                    }
-                    self(self, node.children, parent_id, exclude_id, out);
-                }
-            };
-            auto canPlaceAt = [](const std::vector<BrickGeometry>& occupied,
-                                 const BrickGeometry& geometry,
-                                 int bounds_width, int bounds_height) {
-                const auto free =
-                    nearestFreeGeometry(occupied, geometry, bounds_width, bounds_height);
-                return free.has_value() && free->x == geometry.x &&
-                       free->y == geometry.y && free->width == geometry.width &&
-                       free->height == geometry.height;
-            };
-
-            // Сохраняем исходную геометрию, если это возможно. Если у
-            // существующего родителя другой размер, ищем свободное место или
-            // аккуратно увеличиваем родителя, чтобы потомок не потерялся.
-            // Важно: не вызываем addBrick/setBrickGeometry с заведомо
-            // некорректной раскладкой — неудачная вложенная запись отменила бы
-            // всю транзакцию импорта.
-            auto addBrickWithFallback = [&](BrickDraft& draft, int parent_id) -> int {
-                if (draft.geometry.width < kBrickMinWidth ||
-                    draft.geometry.height < kBrickMinHeight ||
-                    draft.geometry.width > kBrickMaxSize ||
-                    draft.geometry.height > kBrickMaxSize ||
-                    draft.style.corner_radius < 0 ||
-                    draft.style.corner_radius > kBrickMaxRadius) {
-                    return -1;
-                }
-                const std::vector<Brick> tree = store.getBrickTree(bookmark_id);
-                if (!store.lastError().empty()) {
-                    return -1;
-                }
-                if (parent_id == 0) {
-                    std::vector<BrickGeometry> occupied;
-                    for (const Brick& root : tree) {
-                        occupied.push_back(root.geometry);
-                    }
-                    const auto free = nearestFreeGeometry(
-                        occupied, draft.geometry, kBrickMaxCoordinate, kBrickMaxCoordinate);
-                    if (!free.has_value()) {
-                        return -1;
-                    }
-                    draft.geometry = *free;
-                    return store.addBrick(draft);
-                }
-
-                const Brick* parent = findBrickNode(findBrickNode, tree, parent_id);
-                if (parent == nullptr) {
-                    return -1;
-                }
-                std::vector<BrickGeometry> occupied;
-                for (const Brick& child : parent->children) {
-                    occupied.push_back(child.geometry);
-                }
-                const int inner_w = parent->geometry.width - 2 * kBrickPadding;
-                const int inner_h = parent->geometry.height - 2 * kBrickPadding;
-                if (const auto free =
-                        nearestFreeGeometry(occupied, draft.geometry, inner_w, inner_h)) {
-                    draft.geometry = *free;
-                    return store.addBrick(draft);
-                }
-
-                BrickGeometry desired = draft.geometry;
-                desired.x = std::clamp(
-                    desired.x, 0,
-                    std::max(0, kBrickMaxSize - desired.width - 2 * kBrickPadding));
-                desired.y = std::clamp(
-                    desired.y, 0,
-                    std::max(0, kBrickMaxSize - desired.height - 2 * kBrickPadding));
-                const int needed_w = desired.x + desired.width + 2 * kBrickPadding;
-                const int needed_h = desired.y + desired.height + 2 * kBrickPadding;
-                if (needed_w > kBrickMaxSize || needed_h > kBrickMaxSize) {
-                    return -1;
-                }
-                BrickGeometry grown = parent->geometry;
-                grown.width = std::max(grown.width, needed_w);
-                grown.height = std::max(grown.height, needed_h);
-                if (grown.width == parent->geometry.width &&
-                    grown.height == parent->geometry.height) {
-                    return -1;
-                }
-
-                std::vector<BrickGeometry> parent_siblings;
-                collectSiblings(collectSiblings, tree, parent->parent_id, parent_id,
-                                parent_siblings);
-                int parent_bounds_w = kBrickMaxCoordinate;
-                int parent_bounds_h = kBrickMaxCoordinate;
-                if (parent->parent_id != 0) {
-                    const Brick* grandparent =
-                        findBrickNode(findBrickNode, tree, parent->parent_id);
-                    if (grandparent == nullptr) {
-                        return -1;
-                    }
-                    parent_bounds_w = grandparent->geometry.width - 2 * kBrickPadding;
-                    parent_bounds_h = grandparent->geometry.height - 2 * kBrickPadding;
-                }
-                if (!canPlaceAt(parent_siblings, grown, parent_bounds_w, parent_bounds_h)) {
-                    return -1;
-                }
-                if (!store.setBrickGeometry(parent_id, grown)) {
-                    return -1;
-                }
-                const auto free = nearestFreeGeometry(
-                    occupied, desired, grown.width - 2 * kBrickPadding,
-                    grown.height - 2 * kBrickPadding);
-                if (!free.has_value()) {
-                    return -1;
-                }
-                draft.geometry = *free;
-                return store.addBrick(draft);
-            };
+            ImportIndex& index = indexes[bookmark_id];
 
             std::function<bool(const JsonValue&, int)> importBrick =
                 [&](const JsonValue& value, int parent_id) -> bool {
@@ -874,9 +1246,11 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                 if (has_snippet) {
                     title = stringField(*snippet_value, "title");
                     body = stringField(*snippet_value, "body");
-                    if (strutil::trim(title).empty() || body.empty()) {
-                        // Невалидный сниппет пропускаем, но сохраняем его потомков
-                        // под пустым кирпичом-заглушкой.
+                    if (strutil::trim(title).empty() || body.empty() ||
+                        strutil::utf8Length(title) > strutil::kMaxSnippetTitleLength ||
+                        strutil::utf8Length(body) > strutil::kMaxSnippetBodyLength) {
+                        // Невалидный или слишком длинный сниппет пропускаем, но
+                        // сохраняем его потомков под пустым кирпичом-заглушкой.
                         ++result.skipped;
                         has_snippet = false;
                     } else {
@@ -896,9 +1270,9 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                 draft.parent_id = parent_id;
                 draft.geometry = {
                     static_cast<int>(std::clamp<std::int64_t>(
-                        intField(value, "x"), -kBrickMaxCoordinate, kBrickMaxCoordinate)),
+                        intField(value, "x"), 0, kBrickMaxCoordinate)),
                     static_cast<int>(std::clamp<std::int64_t>(
-                        intField(value, "y"), -kBrickMaxCoordinate, kBrickMaxCoordinate)),
+                        intField(value, "y"), 0, kBrickMaxCoordinate)),
                     static_cast<int>(std::clamp<std::int64_t>(
                         intField(value, "width"), -kBrickMaxSize, kBrickMaxSize)),
                     static_cast<int>(std::clamp<std::int64_t>(
@@ -907,6 +1281,11 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                 draft.style.corner_radius = static_cast<int>(std::clamp<std::int64_t>(
                     intField(value, "corner_radius", 8), -kBrickMaxRadius, kBrickMaxRadius));
                 draft.style.comment = stringField(value, "comment");
+                if (strutil::utf8Length(draft.style.comment) >
+                    strutil::kMaxBrickCommentLength) {
+                    result.error = "Комментарий кирпича длиннее 1024 символов";
+                    return false;
+                }
                 const JsonValue* separator = value.get("command_separator");
                 draft.command_separator =
                     separator != nullptr && separator->type == JsonValue::String
@@ -932,38 +1311,15 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                     }
                 }
                 if (brick_id == 0 && !has_snippet) {
-                    const std::vector<Brick> tree = store.getBrickTree(bookmark_id);
-                    if (!store.lastError().empty()) {
-                        result.error = store.lastError();
-                        return false;
-                    }
-                    auto sameEmpty = [&](auto&& self, const std::vector<Brick>& nodes) -> int {
-                        for (const Brick& node : nodes) {
-                            if (node.snippet_id == 0 && node.parent_id == parent_id &&
-                                node.geometry.x == draft.geometry.x &&
-                                node.geometry.y == draft.geometry.y &&
-                                node.geometry.width == draft.geometry.width &&
-                                node.geometry.height == draft.geometry.height &&
-                                node.style.color == draft.style.color &&
-                                node.style.corner_radius == draft.style.corner_radius &&
-                                node.style.comment == draft.style.comment &&
-                                node.command_separator == draft.command_separator) {
-                                return node.id;
-                            }
-                            if (const int found = self(self, node.children); found > 0) {
-                                return found;
-                            }
-                        }
-                        return 0;
-                    };
-                    brick_id = sameEmpty(sameEmpty, tree);
+                    brick_id = index.findEmpty(parent_id, draft);
                 }
                 if (brick_id == 0) {
-                    brick_id = addBrickWithFallback(draft, parent_id);
+                    brick_id = addBrickWithFallback(index, draft, parent_id);
                     if (brick_id <= 0) {
                         result.error = "Не удалось добавить кирпич: " + store.lastError();
                         return false;
                     }
+                    index.addNew(brick_id, draft, has_snippet ? 1 : 0);
                 }
                 if (has_snippet) {
                     existing[key] = ExistingSnippet{brick_id, bookmark_id};

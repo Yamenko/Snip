@@ -140,14 +140,16 @@ float Window::contentScale() const noexcept {
     return sx > 0.0f ? sx : 1.0f;
 }
 
-void Window::saveState(SnippetStore& store) const {
+bool Window::saveState(SnippetStore& store) const {
     if (!store.isOpen() || handle_ == nullptr) {
-        return;
+        return false;
     }
     if (glfwGetWindowAttrib(handle_, GLFW_ICONIFIED) == GLFW_TRUE) {
-        return; // свернуть окно могли в момент выхода — геометрию не портим
+        return true; // свернуть окно могли в момент выхода — геометрию не портим
     }
     const bool maximized = glfwGetWindowAttrib(handle_, GLFW_MAXIMIZED) == GLFW_TRUE;
+    std::string log_message;
+    bool saved = false;
     if (!maximized) {
         int x = 0, y = 0, w = 0, h = 0;
         glfwGetWindowPos(handle_, &x, &y);
@@ -155,18 +157,26 @@ void Window::saveState(SnippetStore& store) const {
         const float scale = contentScale();
         const int logical_w = static_cast<int>(std::lround(w / scale));
         const int logical_h = static_cast<int>(std::lround(h / scale));
-        store.setSetting("window_x", std::to_string(x));
-        store.setSetting("window_y", std::to_string(y));
-        store.setSetting("window_width", std::to_string(logical_w));
-        store.setSetting("window_height", std::to_string(logical_h));
-        store.setSetting("window_maximized", "0");
-        store.addLog("window", "Сохранена геометрия окна: x=" + std::to_string(x) +
-                                   ", y=" + std::to_string(y) +
-                                   ", ширина=" + std::to_string(logical_w) +
-                                   ", высота=" + std::to_string(logical_h) +
-                                   " (логические px)");
+        saved = store.runInTransaction([&]() -> bool {
+            return store.setSetting("window_x", std::to_string(x)) &&
+                   store.setSetting("window_y", std::to_string(y)) &&
+                   store.setSetting("window_width", std::to_string(logical_w)) &&
+                   store.setSetting("window_height", std::to_string(logical_h)) &&
+                   store.setSetting("window_maximized", "0");
+        });
+        log_message = "Сохранена геометрия окна: x=" + std::to_string(x) +
+                      ", y=" + std::to_string(y) +
+                      ", ширина=" + std::to_string(logical_w) +
+                      ", высота=" + std::to_string(logical_h) +
+                      " (логические px)";
     } else {
-        store.setSetting("window_maximized", "1");
-        store.addLog("window", "Сохранено состояние окна: развёрнуто");
+        saved = store.runInTransaction([&]() -> bool {
+            return store.setSetting("window_maximized", "1");
+        });
+        log_message = "Сохранено состояние окна: развёрнуто";
     }
+    if (saved) {
+        store.addLog("window", log_message);
+    }
+    return saved;
 }

@@ -47,14 +47,21 @@ Settings load(SnippetStore& store) {
     return s;
 }
 
-void save(SnippetStore& store, const Settings& s) {
+bool save(SnippetStore& store, const Settings& s) {
     const std::string bg = colorToSetting(s.bg);
     const std::string text = colorToSetting(s.text);
-    store.setSetting("ui_bg", bg);
-    store.setSetting("ui_text", text);
-    store.setSetting("ui_font_size", std::to_string(s.fontSize));
+    const std::string font_size = std::to_string(s.fontSize);
+    const bool saved = store.runInTransaction([&]() -> bool {
+        return store.setSetting("ui_bg", bg) &&
+               store.setSetting("ui_text", text) &&
+               store.setSetting("ui_font_size", font_size);
+    });
+    if (!saved) {
+        return false;
+    }
     store.addLog("settings", "Сохранены настройки внешнего вида: фон=" + bg + ", текст=" + text +
-                                 ", шрифт=" + std::to_string(s.fontSize) + " px");
+                                 ", шрифт=" + font_size + " px");
+    return true;
 }
 
 ImVec4 mix(const ImVec4& a, const ImVec4& b, float t) {

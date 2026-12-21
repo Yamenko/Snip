@@ -3,6 +3,7 @@
 #include "Platform.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -91,6 +92,21 @@ const std::vector<std::string>& fontPaths() {
         return paths;
     }();
     return kPaths;
+}
+
+void showFatalError(const std::string& message) {
+#if defined(_WIN32)
+    const int size = MultiByteToWideChar(
+        CP_UTF8, 0, message.c_str(), -1, nullptr, 0);
+    std::wstring wide(size > 0 ? static_cast<std::size_t>(size) : 0, L'\0');
+    if (size > 0) {
+        MultiByteToWideChar(CP_UTF8, 0, message.c_str(), -1,
+                            wide.data(), size);
+    }
+    MessageBoxW(nullptr, wide.c_str(), L"snip", MB_OK | MB_ICONERROR);
+#else
+    std::fprintf(stderr, "%s\n", message.c_str());
+#endif
 }
 
 std::filesystem::path executableDirectory() {

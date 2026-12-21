@@ -1,9 +1,14 @@
 // snip — тесты хранилища и модели кирпичей (без UI).
 
 #include "SnippetStore.h"
+#include "Text.h"
 #include "Transfer.h"
 
 #include <sqlite3.h>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -666,6 +671,272 @@ int main() {
         removeDbFiles(target_db);
         fs::remove(json, ec);
     }
+
+    // --- Регрессии: инвариант родителя, корзина поддерева, linkBookmark --------
+    {
+        const fs::path db = fs::temp_directory_path() / "snip_tree_invariants_test.db";
+        removeDbFiles(db);
+        SnippetStore store;
+        CHECK(store.init(db.u8string()));
+        const int bookmark = store.addBookmark("Tree");
+        BrickDraft root;
+        root.bookmark_id = bookmark;
+        root.geometry = {0, 0, 20, 12};
+        root.title = "Root";
+        root.body = "echo root";
+        const int root_id = store.addBrick(root);
+        BrickDraft child = root;
+        child.parent_id = root_id;
+        child.geometry = {10, 5, 8, 4};
+        child.title = "Child";
+        child.body = "echo child";
+        const int child_id = store.addBrick(child);
+        CHECK(root_id > 0 && child_id > 0);
+
+        // Уменьшение родителя не должно оставлять ребёнка за его границей.
+        CHECK(!store.moveBrick(root_id, 0, {0, 0, 8, 4}));
+        std::vector<Brick> tree = store.getBrickTree(bookmark);
+        const Brick* stored_root = findRoot(tree, root_id);
+        CHECK(stored_root != nullptr && stored_root->geometry.width == 20 &&
+              stored_root->geometry.height == 12);
+        CHECK(stored_root != nullptr && stored_root->children.size() == 1);
+        CHECK(store.moveBrick(root_id, 0, {0, 0, 20, 12}));
+
+        // Потомки trashed-родителя скрыты из всех active-запросов, но видны
+        // в поиске по корзине и возвращаются после восстановления родителя.
+        CHECK(store.trashBrick(root_id));
+        CHECK(store.getAll().empty());
+        CHECK(store.search("child").empty());
+        CHECK(store.getBookmarkSnippets(bookmark).empty());
+        const std::vector<Snippet> trash_found = store.searchTrash("child");
+        CHECK(trash_found.size() == 1 && trash_found[0].title == "Child");
+        const std::vector<Brick> trash_tree = store.getTrashBricks();
+        const Brick* trash_root = findRoot(trash_tree, root_id);
+        CHECK(trash_root != nullptr && trash_root->children.size() == 1);
+        CHECK(execSql(db, ("UPDATE bricks SET width = 8, height = 4 WHERE id = " +
+                           std::to_string(root_id) + ";").c_str()));
+        CHECK(!store.restoreBrick(root_id));
+        CHECK(execSql(db, ("UPDATE bricks SET width = 20, height = 12 WHERE id = " +
+                           std::to_string(root_id) + ";").c_str()));
+        CHECK(store.restoreBrick(root_id));
+        CHECK(store.getAll().size() == 2);
+        CHECK(store.search("child").size() == 1);
+
+        // linkBookmark не должен пытаться вставить второй brick с тем же
+        // snippet_id, если первый находится в корзине.
+        const int linked = store.add("Linked", "echo linked", {}, bookmark);
+        tree = store.getBrickTree(bookmark);
+        int linked_brick = 0;
+        for (const Brick& item : tree) {
+            if (item.snippet_id == linked) {
+                linked_brick = item.id;
+            }
+        }
+        CHECK(linked > 0 && linked_brick > 0);
+        CHECK(store.trashBrick(linked_brick));
+        CHECK(!store.linkBookmark(bookmark, linked));
+        CHECK(store.lastError().find("корзине") != std::string::npos);
+        CHECK(store.restoreBrick(linked_brick));
+        CHECK(store.linkBookmark(bookmark, linked));
+        const int other = store.addBookmark("Other");
+        CHECK(!store.linkBookmark(other, linked));
+        CHECK(store.lastError().find("другой") != std::string::npos);
+        removeDbFiles(db);
+    }
+
+    // --- Лимиты длины и откат вложенных транзакций --------------------------
+    {
+        const fs::path db = fs::temp_directory_path() / "snip_text_limits_test.db";
+        removeDbFiles(db);
+        SnippetStore store;
+        CHECK(store.init(db.u8string()));
+        const int bookmark = store.addBookmark("Limits");
+        const std::string title(strutil::kMaxSnippetTitleLength, 't');
+        const std::string body(strutil::kMaxSnippetBodyLength, 'b');
+        const int valid = store.add(title, body, {}, bookmark);
+        CHECK(valid > 0);
+        CHECK(store.add(std::string(strutil::kMaxSnippetTitleLength + 1, 't'),
+                        "body", {}, bookmark) == -1);
+        CHECK(store.add("title", std::string(strutil::kMaxSnippetBodyLength + 1, 'b'),
+                        {}, bookmark) == -1);
+        CHECK(!store.update(valid, std::string(strutil::kMaxSnippetTitleLength + 1, 'x'),
+                            "body", {}));
+        const std::vector<Snippet> all = store.getAll();
+        CHECK(all.size() == 1 && all[0].title == title && all[0].body == body);
+
+        BrickDraft empty;
+        empty.bookmark_id = bookmark;
+        empty.geometry = {0, 20, 8, 4};
+        empty.style.comment = std::string(strutil::kMaxBrickCommentLength + 1, 'c');
+        CHECK(store.addBrick(empty) == -1);
+        empty.style.comment = std::string(strutil::kMaxBrickCommentLength, 'c');
+        CHECK(store.addBrick(empty) > 0);
+
+        CHECK(strutil::utf8Prefix("abcdef", 3) == "abc");
+        const std::string utf8 = "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82";
+        CHECK(strutil::utf8Length(utf8) == 6);
+        CHECK(strutil::utf8Prefix(utf8, 2) == "\xD0\xBF\xD1\x80");
+
+        const int tx = store.addBookmark("Tx");
+        const bool committed = store.runInTransaction([&]() -> bool {
+            return store.renameBookmark(tx, "Tx2") &&
+                   store.setBookmarkColor(tx, 0x123456u) && false;
+        });
+        CHECK(!committed);
+        const std::vector<Bookmark> bookmarks = store.getBookmarks();
+        const auto found = std::find_if(bookmarks.begin(), bookmarks.end(),
+                                        [&](const Bookmark& item) { return item.id == tx; });
+        CHECK(found != bookmarks.end() && found->name == "Tx" && found->color == 0);
+        removeDbFiles(db);
+    }
+
+    // --- Импорт: индекс вместо перечитывания дерева, отрицательные координаты
+    {
+        const fs::path db = fs::temp_directory_path() / "snip_import_index_test.db";
+        const fs::path json = fs::temp_directory_path() / "snip_import_index_test.json";
+        removeDbFiles(db);
+        std::error_code ec;
+        fs::remove(json, ec);
+        {
+            std::ofstream out(json, std::ios::binary | std::ios::trunc);
+            out << "{\"format\":\"snip-snippets\",\"version\":2,\"bookmarks\":"
+                   "[{\"name\":\"Many\",\"color\":0,\"bricks\":[";
+            constexpr int kCount = 1000;
+            for (int i = 0; i < kCount; ++i) {
+                if (i > 0) {
+                    out << ',';
+                }
+                const int x = (i % 100) * 8;
+                const int y = (i / 100) * 4;
+                out << "{\"x\":" << x << ",\"y\":" << y
+                    << ",\"width\":8,\"height\":4,\"color\":0,\"corner_radius\":8,"
+                       "\"comment\":\"\",\"command_separator\":\" \","
+                       "\"snippet\":{\"title\":\"T" << i << "\",\"body\":\"echo " << i
+                    << "\"},\"children\":[]}";
+            }
+            out << "]}]}";
+        }
+        {
+            SnippetStore store;
+            CHECK(store.init(db.u8string()));
+            const transfer::ImportResult imported =
+                transfer::importJson(store, json.u8string());
+            CHECK(imported.ok);
+            CHECK(imported.added == 1000);
+            CHECK(imported.skipped == 0);
+            CHECK(imported.bookmarks_created == 1);
+            CHECK(store.getAll().size() == 1000);
+            const std::vector<Bookmark> bookmarks = store.getBookmarks();
+            const auto found = std::find_if(
+                bookmarks.begin(), bookmarks.end(),
+                [](const Bookmark& item) { return item.name == "Many"; });
+            CHECK(found != bookmarks.end());
+            if (found != bookmarks.end()) {
+                CHECK(store.getBrickTree(found->id).size() == 1000);
+            }
+        }
+        fs::remove(json, ec);
+        removeDbFiles(db);
+    }
+    {
+        const fs::path db = fs::temp_directory_path() / "snip_import_negative_test.db";
+        const fs::path json = fs::temp_directory_path() / "snip_import_negative_test.json";
+        removeDbFiles(db);
+        std::error_code ec;
+        fs::remove(json, ec);
+        std::ofstream(json, std::ios::binary | std::ios::trunc)
+            << R"({"format":"snip-snippets","version":2,"bookmarks":[{"name":"Neg","color":0,"bricks":[{"x":-1000000,"y":-1000000,"width":8,"height":4,"color":0,"corner_radius":8,"comment":"","snippet":{"title":"Neg","body":"echo neg"},"children":[]}]}]})"
+            << "\n";
+        {
+            SnippetStore store;
+            CHECK(store.init(db.u8string()));
+            const transfer::ImportResult imported =
+                transfer::importJson(store, json.u8string());
+            CHECK(imported.ok && imported.added == 1);
+            const std::vector<Bookmark> bookmarks = store.getBookmarks();
+            const auto found = std::find_if(
+                bookmarks.begin(), bookmarks.end(),
+                [](const Bookmark& item) { return item.name == "Neg"; });
+            CHECK(found != bookmarks.end());
+            if (found != bookmarks.end()) {
+                const std::vector<Brick> tree = store.getBrickTree(found->id);
+                CHECK(tree.size() == 1 && tree[0].geometry.x == 0 && tree[0].geometry.y == 0);
+            }
+        }
+        fs::remove(json, ec);
+        removeDbFiles(db);
+    }
+
+    // --- Импорт: плотные коллизии не должны давать пересечений ------------------
+    {
+        const fs::path db = fs::temp_directory_path() / "snip_import_crowd_test.db";
+        const fs::path json = fs::temp_directory_path() / "snip_import_crowd_test.json";
+        removeDbFiles(db);
+        std::error_code ec;
+        fs::remove(json, ec);
+        {
+            std::ofstream out(json, std::ios::binary | std::ios::trunc);
+            out << "{\"format\":\"snip-snippets\",\"version\":2,\"bookmarks\":"
+                   "[{\"name\":\"Crowd\",\"color\":0,\"bricks\":[";
+            for (int i = 0; i < 50; ++i) {
+                if (i > 0) {
+                    out << ',';
+                }
+                out << "{\"x\":0,\"y\":0,\"width\":8,\"height\":4,\"color\":0,"
+                       "\"corner_radius\":8,\"comment\":\"\","
+                       "\"snippet\":{\"title\":\"Crowd " << i
+                    << "\",\"body\":\"echo " << i << "\"},\"children\":[]}";
+            }
+            out << "]}]}";
+        }
+        {
+            SnippetStore store;
+            CHECK(store.init(db.u8string()));
+            const transfer::ImportResult imported =
+                transfer::importJson(store, json.u8string());
+            CHECK(imported.ok && imported.added == 50);
+            const std::vector<Bookmark> bookmarks = store.getBookmarks();
+            const auto found = std::find_if(
+                bookmarks.begin(), bookmarks.end(),
+                [](const Bookmark& item) { return item.name == "Crowd"; });
+            CHECK(found != bookmarks.end());
+            if (found != bookmarks.end()) {
+                const std::vector<Brick> tree = store.getBrickTree(found->id);
+                CHECK(tree.size() == 50);
+                auto overlaps = [](const BrickGeometry& a, const BrickGeometry& b) {
+                    return a.x < b.x + b.width && b.x < a.x + a.width &&
+                           a.y < b.y + b.height && b.y < a.y + a.height;
+                };
+                bool clean = true;
+                for (std::size_t i = 0; i < tree.size(); ++i) {
+                    for (std::size_t j = i + 1; j < tree.size(); ++j) {
+                        if (overlaps(tree[i].geometry, tree[j].geometry)) {
+                            clean = false;
+                        }
+                    }
+                }
+                CHECK(clean);
+            }
+        }
+        fs::remove(json, ec);
+        removeDbFiles(db);
+    }
+
+    #ifndef _WIN32
+    // --- Права на файл БД: только владелец ----------------------------------
+    {
+        const fs::path db = fs::temp_directory_path() / "snip_permissions_test.db";
+        removeDbFiles(db);
+        {
+            SnippetStore store;
+            CHECK(store.init(db.u8string()));
+        }
+        struct stat info {};
+        CHECK(stat(db.c_str(), &info) == 0);
+        CHECK((info.st_mode & 0777) == 0600);
+        removeDbFiles(db);
+    }
+#endif
 
     if (g_failures == 0) {
         std::printf("SnippetStore: OK (%d проверок)\n", g_checks);

@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <ctime>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -62,12 +63,21 @@ void LogsWindow::draw(SnippetStore& store, bool& open, const localization::Catal
         }
 
         if (dirty_) {
-            total_ = store.countLogs(errors_only_);
+            const int loaded_total = store.countLogs(errors_only_);
+            const std::string count_error = store.lastError();
+            if (count_error.empty()) {
+                total_ = loaded_total;
+            }
             const int pages = std::max(1, (total_ + kPageSize - 1) / kPageSize);
             page_ = std::clamp(page_, 0, pages - 1);
-            rows_ = store.getLogs(page_ * kPageSize, kPageSize, errors_only_);
+            std::vector<LogEntry> loaded_rows =
+                store.getLogs(page_ * kPageSize, kPageSize, errors_only_);
+            const std::string rows_error = store.lastError();
+            if (rows_error.empty()) {
+                rows_ = std::move(loaded_rows);
+            }
+            error_ = !count_error.empty() ? count_error : rows_error;
             dirty_ = false;
-            error_ = store.lastError();
         }
 
         // Фильтр и обновление.

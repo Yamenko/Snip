@@ -17,6 +17,19 @@
 #include <system_error>
 
 namespace file {
+namespace {
+
+void createPrivateDirectory(const std::filesystem::path& directory) {
+    std::error_code ec;
+    std::filesystem::create_directories(directory, ec);
+    if (ec) {
+        return; // основную ошибку создания/открытия сообщит SnippetStore::init
+    }
+    std::string ignored;
+    restrictToOwner(directory.u8string(), true, ignored);
+}
+
+} // namespace
 
 std::string defaultDatabasePath() {
     namespace fs = std::filesystem;
@@ -29,17 +42,45 @@ std::string defaultDatabasePath() {
     if (base == nullptr || *base == L'\0') {
         return "snippets.db";
     }
-    return (fs::path(base) / L"snip" / L"snippets.db").u8string();
+    const fs::path directory = fs::path(base) / L"snip";
+    createPrivateDirectory(directory);
+    return (directory / L"snippets.db").u8string();
 #else
     const char* xdg = std::getenv("XDG_DATA_HOME");
     if (xdg != nullptr && *xdg != '\0') {
-        return (fs::path(xdg) / "snip" / "snippets.db").u8string();
+        const fs::path directory = fs::path(xdg) / "snip";
+        createPrivateDirectory(directory);
+        return (directory / "snippets.db").u8string();
     }
     const char* home = std::getenv("HOME");
     if (home == nullptr || *home == '\0') {
         return "snippets.db";
     }
-    return (fs::path(home) / ".local" / "share" / "snip" / "snippets.db").u8string();
+    const fs::path directory = fs::path(home) / ".local" / "share" / "snip";
+    createPrivateDirectory(directory);
+    return (directory / "snippets.db").u8string();
+#endif
+}
+
+bool restrictToOwner(const std::string& path, bool directory, std::string& error) {
+#if defined(_WIN32)
+    (void)path;
+    (void)directory;
+    error.clear();
+    return true;
+#else
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::perms permissions = directory
+                                      ? (fs::perms::owner_all)
+                                      : (fs::perms::owner_read | fs::perms::owner_write);
+    fs::permissions(fs::u8path(path), permissions, fs::perm_options::replace, ec);
+    if (ec) {
+        error = ec.message();
+        return false;
+    }
+    error.clear();
+    return true;
 #endif
 }
 

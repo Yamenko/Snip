@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 inline constexpr int kBrickCell = 10;
@@ -93,6 +94,12 @@ BrickDropPlan planBrickDrop(const std::vector<Brick>& roots, int dragged_id,
 std::optional<BrickGeometry> nearestFreeGeometry(const std::vector<BrickGeometry>& occupied,
                                                  const BrickGeometry& desired,
                                                  int bounds_width, int bounds_height);
+// Однопроходная фильтрация дерева для поиска: видимы совпавшие кирпичи и их
+// предки. Потомки совпавшего кирпича сами по себе видимыми не становятся.
+std::unordered_set<int> visibleBrickIds(
+    const std::vector<Brick>& roots,
+    const std::unordered_set<int>& matching_snippet_ids);
+
 // Уточняет план drop: если желаемая клетка занята, ищет ближайшую свободную
 // у того же родителя; на корневом холсте при необходимости расширяет область.
 std::optional<BrickGeometry> fitDropGeometry(const std::vector<Brick>& roots,
