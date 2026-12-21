@@ -1,10 +1,12 @@
-// snip — экспорт/импорт сниппетов в JSON (без внешних библиотек).
+// snip — экспорт/импорт сниппетов в JSON (nlohmann/json + структуры).
 
 #pragma once
 
 #include "SnippetStore.h"
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 namespace transfer {
 
@@ -22,8 +24,22 @@ struct ImportResult {
     std::string error;
 };
 
+// Закладка в формате обмена. Кирпичи представлены существующей моделью Brick.
+struct BookmarkArchive {
+    std::string name;
+    std::uint32_t color = 0;
+    std::vector<Brick> bricks;
+};
+
+// Корень формата v2.
+struct Document {
+    std::string format;
+    std::int64_t version = 0;
+    std::vector<BookmarkArchive> bookmarks;
+};
+
 // Формат v2: { "format": "snip-snippets", "version": 2,
-//              "bookmarks": [{ name, color, bricks: [дерево кирпичей с необязательным snippet }] } }
+//              "bookmarks": [{ name, color, bricks: [дерево Brick] }] }
 ExportResult exportJson(SnippetStore& store, const std::string& path);
 
 // Импорт: закладки и дерево кирпичей создаются при необходимости; дубликаты

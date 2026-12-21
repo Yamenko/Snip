@@ -63,17 +63,39 @@ int main(int argc, char** argv) {
     CHECK(catalog.select("en", error));
     CHECK(std::strcmp(catalog.text("File"), "File") == 0);
 
-    // Сообщения журнала лежат в отдельном подкаталоге logs и подключаются
-    // к выбранному языку, не попадая в список языков.
-    if (fs::exists(languages_dir / "logs" / "ru.json")) {
-        localization::Catalog logs;
-        logs.discover(languages_dir);
-        CHECK(logs.select("ru", error));
-        CHECK(std::strcmp(logs.text("Application started"), "Запуск snip") == 0);
-        CHECK(std::strcmp(logs.text("app"), "Приложение") == 0);
-        CHECK(logs.select("en", error));
-        CHECK(std::strcmp(logs.text("Application started"), "Application started") == 0);
-        CHECK(std::strcmp(logs.text("app"), "Application") == 0);
+    // Каталог ошибок загружается из того же языкового файла.
+    CHECK(catalog.errorCode("unknown_error") == 1000);
+    CHECK(catalog.errorCode("setting_save_failed") == 1100);
+    CHECK(catalog.error(1100) != nullptr);
+    CHECK(catalog.error(1100)->name == "setting_save_failed");
+    CHECK(std::strcmp(catalog.errorText("setting_save_failed"),
+                      "Failed to save setting %s: %s") == 0);
+    CHECK(std::strcmp(catalog.errorText("missing_error"), "missing_error") == 0);
+    CHECK(catalog.error(2200) != nullptr);
+    CHECK(catalog.error(2200)->severity() == 2);
+    CHECK(catalog.error(2200)->block() == 2);
+    CHECK(catalog.error(2200)->number() == 0);
+
+    CHECK(catalog.select("ru", error));
+    CHECK(std::strcmp(catalog.errorText("setting_save_failed"),
+                      "Не удалось сохранить настройку %s: %s") == 0);
+
+    // Структура каталога ошибок en/ru должна совпадать: id, code и name.
+    localization::Catalog en;
+    localization::Catalog ru;
+    en.discover(languages_dir);
+    ru.discover(languages_dir);
+    CHECK(en.select("en", error));
+    CHECK(ru.select("ru", error));
+    const auto& en_errors = en.errorCatalog().entries();
+    const auto& ru_errors = ru.errorCatalog().entries();
+    CHECK(!en_errors.empty());
+    CHECK(en_errors.size() == ru_errors.size());
+    for (std::size_t i = 0; i < en_errors.size() && i < ru_errors.size(); ++i) {
+        CHECK(en_errors[i].id == ru_errors[i].id);
+        CHECK(en_errors[i].code == ru_errors[i].code);
+        CHECK(en_errors[i].name == ru_errors[i].name);
+        CHECK(!en_errors[i].msg.empty() && !ru_errors[i].msg.empty());
     }
 
     // Новый язык добавляется отдельным файлом и находится без пересборки.
@@ -85,19 +107,14 @@ int main(int argc, char** argv) {
         std::ofstream file(temp_dir / "xx.json", std::ios::binary | std::ios::trunc);
         file << "\xEF\xBB\xBF" << R"({"language":"Test language","strings":{"File":"Datei","Settings":"Einstellungen"}})";
     }
-    fs::create_directories(temp_dir / "logs", ec);
-    {
-        std::ofstream file(temp_dir / "logs" / "xx.json", std::ios::binary | std::ios::trunc);
-        file << R"({"language":"Test language","strings":{"Log message":"Log-Nachricht"}})";
-    }
     localization::Catalog added;
     added.discover(temp_dir);
     CHECK(containsLanguage(added.languages(), "xx", "Test language"));
-    CHECK(added.languages().size() == 2); // xx + встроенный английский, без logs/*.json
+    CHECK(added.languages().size() == 2); // xx + встроенный английский
     CHECK(added.select("xx", error));
     CHECK(std::strcmp(added.text("File"), "Datei") == 0);
-    CHECK(std::strcmp(added.text("Log message"), "Log-Nachricht") == 0);
     CHECK(std::strcmp(added.text("Exit"), "Exit") == 0); // нет перевода — английский оригинал
+    CHECK(std::strcmp(added.errorText("missing_error"), "missing_error") == 0);
     fs::remove_all(temp_dir, ec);
 
     if (failures == 0) {

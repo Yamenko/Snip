@@ -89,12 +89,36 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(sqlite3 PUBLIC m)
 endif()
 
+# --- nlohmann/json: vendored single header или FetchContent ---
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann/json.hpp)
+    add_library(nlohmann_json INTERFACE)
+    target_include_directories(nlohmann_json INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+    add_library(nlohmann_json::nlohmann_json ALIAS nlohmann_json)
+else()
+    FetchContent_Declare(nlohmann_json
+        GIT_REPOSITORY https://github.com/nlohmann/json.git
+        GIT_TAG v3.11.3
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(nlohmann_json)
+endif()
+
 # --- Приложение и тест ---
-add_library(snip_core STATIC src/SnippetStore.cpp src/Transfer.cpp src/FileSystem.cpp
-    src/Gesture.cpp src/BrickPlacement.cpp src/BrickCommand.cpp src/Localization.cpp
+add_library(snip_core STATIC
+    src/SnippetStore.cpp
+    src/SnippetStoreCrud.cpp
+    src/SnippetStoreBricks.cpp
+    src/Transfer.cpp
+    src/Json.cpp
+    src/JsonModels.cpp
+    src/ErrorCatalog.cpp
+    src/FileSystem.cpp
+    src/Gesture.cpp
+    src/BrickPlacement.cpp
+    src/BrickCommand.cpp
+    src/Localization.cpp
     src/Platform.cpp)
 target_include_directories(snip_core PUBLIC include)
-target_link_libraries(snip_core PUBLIC sqlite3)
+target_link_libraries(snip_core PUBLIC sqlite3 nlohmann_json::nlohmann_json)
 if(APPLE)
     target_compile_definitions(snip_core PUBLIC GL_SILENCE_DEPRECATION)
 endif()
@@ -120,7 +144,11 @@ add_executable(snip WIN32
     src/Window.cpp
     src/Appearance.cpp
     src/UI.cpp
-    src/LogsWindow.cpp
+    src/UICommon.cpp
+    src/UIList.cpp
+    src/UICanvas.cpp
+    src/UIDialogs.cpp
+    src/UISettings.cpp
 )
 target_link_libraries(snip PRIVATE snip_core imgui glfw OpenGL::GL)
 add_custom_command(TARGET snip POST_BUILD
@@ -148,10 +176,14 @@ if(SNIP_BUILD_TESTS)
     add_executable(snip_localization_test tests/localization_test.cpp)
     target_link_libraries(snip_localization_test PRIVATE snip_core)
     add_test(NAME localization COMMAND snip_localization_test "${CMAKE_CURRENT_SOURCE_DIR}/langs")
-    set_tests_properties(store gesture localization PROPERTIES TIMEOUT 120)
+    add_executable(snip_json_test tests/json_test.cpp)
+    target_link_libraries(snip_json_test PRIVATE snip_core)
+    add_test(NAME json COMMAND snip_json_test)
+    set_tests_properties(store gesture localization json PROPERTIES TIMEOUT 120)
     list(APPEND SNIP_OWN_TARGETS snip_gesture_test)
     list(APPEND SNIP_OWN_TARGETS snip_store_test)
     list(APPEND SNIP_OWN_TARGETS snip_localization_test)
+    list(APPEND SNIP_OWN_TARGETS snip_json_test)
 endif()
 
 # Предупреждения только для собственного кода, не для third_party.

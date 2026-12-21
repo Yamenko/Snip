@@ -1,5 +1,6 @@
 // snip — тесты хранилища и модели кирпичей (без UI).
 
+#include "Json.h"
 #include "SnippetStore.h"
 #include "Text.h"
 #include "Transfer.h"
@@ -295,13 +296,9 @@ int main() {
         CHECK(store.search("temp").size() == 1);
         CHECK(!store.restoreBookmark(temp));
 
-        // --- Настройки и журнал ----------------------------------------------
+        // --- Настройки --------------------------------------------------------
         CHECK(store.setSetting("view_mode", "free"));
         CHECK(store.getSetting("view_mode", "vertical") == "free");
-        CHECK(store.addLog("test", "Проверка"));
-        CHECK(store.addLog("test", "Ошибка", true));
-        CHECK(store.countLogs(false) == 2 && store.countLogs(true) == 1);
-        CHECK(store.getLogs(0, 10).size() == 2);
     }
 
     // Повторное открытие сохраняет кирпичи и свойства закладок.
@@ -365,12 +362,28 @@ int main() {
             CHECK(exported.ok && exported.count == 2);
             {
                 std::ifstream file(json_path, std::ios::binary);
-                const std::string json((std::istreambuf_iterator<char>(file)),
+                const std::string text((std::istreambuf_iterator<char>(file)),
                                        std::istreambuf_iterator<char>());
-                CHECK(json.find("\"version\": 2") != std::string::npos);
-                CHECK(json.find("\"children\":[{") != std::string::npos);
-                CHECK(json.find("Корневая группа") != std::string::npos);
-                CHECK(json.find("\"command_separator\":\"&&\"") != std::string::npos);
+                json::Json document;
+                std::string parse_error;
+                CHECK(json::parse(text, document, parse_error));
+                CHECK(document.value("version", 0) == 2);
+                const json::Json* archive = nullptr;
+                for (const auto& item : document["bookmarks"]) {
+                    if (item.value("name", std::string()) == "Блоки") {
+                        archive = &item;
+                        break;
+                    }
+                }
+                CHECK(archive != nullptr);
+                if (archive != nullptr) {
+                    const auto& bricks = (*archive)["bricks"];
+                    CHECK(bricks[0]["children"].is_array());
+                    CHECK(!bricks[0]["children"].empty());
+                    CHECK(bricks[0]["command_separator"] == "&&");
+                    CHECK(bricks[0]["children"][0]["command_separator"] == "|");
+                }
+                CHECK(text.find("Корневая группа") != std::string::npos);
             }
 
             SnippetStore target;

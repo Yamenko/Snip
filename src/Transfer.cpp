@@ -1,14 +1,14 @@
-// snip — экспорт/импорт сниппетов в JSON (писатель и разбор через Json.h).
+// snip — экспорт/импорт сниппетов в JSON (nlohmann/json + структуры).
 
 #include "Transfer.h"
 
 #include "FileSystem.h"
 #include "Json.h"
+#include "JsonModels.h"
 #include "Text.h"
 
 #include <algorithm>
 #include <cstdint>
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -16,129 +16,16 @@
 #include <map>
 #include <new>
 #include <string>
-#include <string_view>
 #include <system_error>
 #include <tuple>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace transfer {
-using json::JsonParser;
-using json::JsonValue;
-
 namespace {
 
 constexpr std::uintmax_t kMaxImportFileSize = 64u * 1024u * 1024u;
-
-// --- Запись JSON ------------------------------------------------------------------
-
-std::string escapeJson(const std::string& s) {
-    std::string out;
-    out.reserve(s.size() + 2);
-    for (const unsigned char c : s) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (c < 0x20) {
-                    char buf[8];
-                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
-                    out += buf;
-                } else {
-                    out.push_back(static_cast<char>(c));
-                }
-        }
-    }
-    return out;
-}
-
-std::string quote(const std::string& s) {
-    return "\"" + escapeJson(s) + "\"";
-}
-
-std::string quoteStrings(const std::vector<std::string>& items) {
-    std::string out = "[";
-    for (std::size_t i = 0; i < items.size(); ++i) {
-        if (i > 0) {
-            out += ", ";
-        }
-        out += quote(items[i]);
-    }
-    out += "]";
-    return out;
-}
-
-std::string stringField(const JsonValue& obj, const char* key) {
-    const JsonValue* v = obj.get(key);
-    return v != nullptr && v->type == JsonValue::String ? v->string : std::string();
-}
-
-std::int64_t intField(const JsonValue& obj, const char* key, std::int64_t fallback = 0) {
-    const JsonValue* v = obj.get(key);
-    return v != nullptr && v->type == JsonValue::Number ? v->number : fallback;
-}
-
-std::vector<std::string> stringArrayField(const JsonValue& obj, const char* key) {
-    std::vector<std::string> out;
-    const JsonValue* v = obj.get(key);
-    if (v != nullptr && v->type == JsonValue::Array) {
-        for (const JsonValue& item : v->array) {
-            if (item.type == JsonValue::String && !item.string.empty()) {
-                out.push_back(item.string);
-            }
-        }
-    }
-    return out;
-}
-
-} // namespace
-
-namespace {
-
-std::string brickJson(const Brick& brick, int& snippet_count) {
-    std::string out = "{";
-    out += "\"position\":" + std::to_string(brick.position);
-    out += ",\"x\":" + std::to_string(brick.geometry.x);
-    out += ",\"y\":" + std::to_string(brick.geometry.y);
-    out += ",\"width\":" + std::to_string(brick.geometry.width);
-    out += ",\"height\":" + std::to_string(brick.geometry.height);
-    out += ",\"color\":" + std::to_string(brick.style.color);
-    out += ",\"corner_radius\":" + std::to_string(brick.style.corner_radius);
-    out += ",\"comment\":" + quote(brick.style.comment);
-    out += ",\"command_separator\":" + quote(brick.command_separator);
-    if (brick.snippet.has_value()) {
-        const Snippet& sn = *brick.snippet;
-        ++snippet_count;
-        out += ",\"snippet\":{\"title\":" + quote(sn.title);
-        out += ",\"body\":" + quote(sn.body);
-        out += ",\"tags\":" + quoteStrings(sn.tags);
-        out += ",\"use_count\":" + std::to_string(sn.use_count);
-        out += ",\"created_at\":" + std::to_string(sn.created_at);
-        out += ",\"last_used\":" + std::to_string(sn.last_used) + "}";
-    }
-    out += ",\"children\":[";
-    for (std::size_t i = 0; i < brick.children.size(); ++i) {
-        if (i > 0) {
-            out += ",";
-        }
-        out += brickJson(brick.children[i], snippet_count);
-    }
-    out += "]}";
-    return out;
-}
-
-std::uint32_t colorField(const JsonValue& obj, const char* key) {
-    return static_cast<std::uint32_t>(std::clamp<std::int64_t>(
-        intField(obj, key, 0), 0, static_cast<std::int64_t>(0xFFFFFFFFu)));
-}
-
 
 // --- Индекс дерева для импорта -------------------------------------------------
 // Импорт не должен перечитывать всё дерево на каждый узел. Индекс хранит узлы,
@@ -530,6 +417,20 @@ private:
     using HintKey = std::tuple<int, int, int, int, int, int, int, int>;
     mutable std::map<HintKey, int> radius_hints_;
 };
+} // namespace
+
+namespace {
+
+int countSnippets(const std::vector<Brick>& bricks) {
+    int count = 0;
+    for (const Brick& brick : bricks) {
+        if (brick.snippet.has_value()) {
+            ++count;
+        }
+        count += countSnippets(brick.children);
+    }
+    return count;
+}
 
 } // namespace
 
@@ -541,27 +442,27 @@ ExportResult exportJson(SnippetStore& store, const std::string& path) try {
         return result;
     }
 
+    Document document;
+    document.format = "snip-snippets";
+    document.version = 2;
     int snippet_count = 0;
-    std::string out = "{\n  \"format\": \"snip-snippets\",\n  \"version\": 2,\n  \"bookmarks\": [\n";
-    for (std::size_t i = 0; i < bookmarks.size(); ++i) {
-        const Bookmark& bookmark = bookmarks[i];
-        const std::vector<Brick> bricks = store.getBrickTree(bookmark.id);
+    for (const Bookmark& bookmark : bookmarks) {
+        BookmarkArchive archive;
+        archive.name = bookmark.name;
+        archive.color = bookmark.color;
+        archive.bricks = store.getBrickTree(bookmark.id);
         if (!store.lastError().empty()) {
             result.error = store.lastError();
             return result;
         }
-        out += "    {\"name\":" + quote(bookmark.name);
-        out += ",\"color\":" + std::to_string(bookmark.color) + ",\"bricks\":[";
-        for (std::size_t k = 0; k < bricks.size(); ++k) {
-            if (k > 0) {
-                out += ",";
-            }
-            out += brickJson(bricks[k], snippet_count);
-        }
-        out += "]}";
-        out += (i + 1 < bookmarks.size()) ? ",\n" : "\n";
+        snippet_count += countSnippets(archive.bricks);
+        document.bookmarks.push_back(std::move(archive));
     }
-    out += "  ]\n}\n";
+
+    const json::Json root = document;
+    std::string serialized =
+        root.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
+    serialized.push_back('\n');
 
     namespace fs = std::filesystem;
     const fs::path target = fs::u8path(path);
@@ -580,7 +481,7 @@ ExportResult exportJson(SnippetStore& store, const std::string& path) try {
         result.error = "Не удалось ограничить права на файл экспорта: " + permission_error;
         return result;
     }
-    file.write(out.data(), static_cast<std::streamsize>(out.size()));
+    file.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
     file.flush();
     const bool written = static_cast<bool>(file);
     file.close();
@@ -603,8 +504,11 @@ ExportResult exportJson(SnippetStore& store, const std::string& path) try {
     ExportResult result;
     result.error = "Недостаточно памяти для экспорта JSON";
     return result;
+} catch (const std::exception& e) {
+    ExportResult result;
+    result.error = std::string("Ошибка экспорта JSON: ") + e.what();
+    return result;
 }
-
 ImportResult importJson(SnippetStore& store, const std::string& path) try {
     ImportResult result;
     if (!store.isOpen()) {
@@ -650,26 +554,26 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
         return result;
     }
 
-    JsonValue root;
+    json::Json root;
     std::string parse_error;
-    JsonParser parser(text);
-    if (!parser.parse(root, parse_error) || root.type != JsonValue::Object) {
-        result.error = "Ошибка JSON: " + (parse_error.empty() ? "ожидается объект" : parse_error);
+    if (!json::parse(text, root, parse_error)) {
+        result.error = "Ошибка JSON: " + (parse_error.empty() ? "не удалось разобрать" : parse_error);
         return result;
     }
-    const JsonValue* format = root.get("format");
-    if (format == nullptr || format->type != JsonValue::String || format->string != "snip-snippets") {
+
+    Document document;
+    try {
+        document = root.get<Document>();
+    } catch (const std::exception& e) {
+        result.error = std::string("Ошибка JSON: ") + e.what();
+        return result;
+    }
+    if (document.format != "snip-snippets") {
         result.error = "Неподдерживаемый формат JSON: ожидается \"snip-snippets\"";
         return result;
     }
-    const JsonValue* version = root.get("version");
-    if (version == nullptr || version->type != JsonValue::Number || version->number != 2) {
+    if (document.version != 2) {
         result.error = "Неподдерживаемая версия формата JSON: ожидается 2";
-        return result;
-    }
-    const JsonValue* bookmarks = root.get("bookmarks");
-    if (bookmarks == nullptr || bookmarks->type != JsonValue::Array) {
-        result.error = "В файле нет массива \"bookmarks\"";
         return result;
     }
 
@@ -832,44 +736,28 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
             return store.addBrick(draft);
         };
 
-        for (const JsonValue& bookmark_value : bookmarks->array) {
-            if (bookmark_value.type != JsonValue::Object) {
-                result.error = "Элемент \"bookmarks\" должен быть объектом";
-                return false;
-            }
+        for (const BookmarkArchive& bookmark : document.bookmarks) {
             int bookmark_id = 0;
-            if (!ensureBookmark(stringField(bookmark_value, "name"), colorField(bookmark_value, "color"),
-                                bookmark_id)) {
+            if (!ensureBookmark(bookmark.name, bookmark.color, bookmark_id)) {
                 return false;
             }
             if (bookmark_id <= 0) {
                 continue;
             }
-            const JsonValue* nodes = bookmark_value.get("bricks");
-            if (nodes == nullptr || nodes->type != JsonValue::Array) {
-                result.error = "У закладки «" + stringField(bookmark_value, "name") +
-                               "» нет массива \"bricks\"";
-                return false;
-            }
             ImportIndex& index = indexes[bookmark_id];
 
-            std::function<bool(const JsonValue&, int)> importBrick =
-                [&](const JsonValue& value, int parent_id) -> bool {
-                if (value.type != JsonValue::Object) {
-                    result.error = "Кирпич должен быть объектом";
-                    return false;
-                }
-                const JsonValue* snippet_value = value.get("snippet");
-                bool has_snippet =
-                    snippet_value != nullptr && snippet_value->type == JsonValue::Object;
+            std::function<bool(const Brick&, int)> importBrick =
+                [&](const Brick& brick, int parent_id) -> bool {
+                const bool had_snippet = brick.snippet.has_value();
+                bool has_snippet = had_snippet;
                 bool duplicate_snippet = false;
                 std::string title;
                 std::string body;
                 std::vector<std::string> tags;
                 std::pair<std::string, std::string> key;
                 if (has_snippet) {
-                    title = stringField(*snippet_value, "title");
-                    body = stringField(*snippet_value, "body");
+                    title = brick.snippet->title;
+                    body = brick.snippet->body;
                     if (strutil::trim(title).empty() || body.empty() ||
                         strutil::utf8Length(title) > strutil::kMaxSnippetTitleLength ||
                         strutil::utf8Length(body) > strutil::kMaxSnippetBodyLength) {
@@ -884,7 +772,7 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                             duplicate_snippet = true;
                             has_snippet = false;
                         } else {
-                            tags = stringArrayField(*snippet_value, "tags");
+                            tags = brick.snippet->tags;
                         }
                     }
                 }
@@ -892,37 +780,21 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                 BrickDraft draft;
                 draft.bookmark_id = bookmark_id;
                 draft.parent_id = parent_id;
-                draft.geometry = {
-                    static_cast<int>(std::clamp<std::int64_t>(
-                        intField(value, "x"), 0, kBrickMaxCoordinate)),
-                    static_cast<int>(std::clamp<std::int64_t>(
-                        intField(value, "y"), 0, kBrickMaxCoordinate)),
-                    static_cast<int>(std::clamp<std::int64_t>(
-                        intField(value, "width"), -kBrickMaxSize, kBrickMaxSize)),
-                    static_cast<int>(std::clamp<std::int64_t>(
-                        intField(value, "height"), -kBrickMaxSize, kBrickMaxSize))};
-                draft.style.color = colorField(value, "color");
-                draft.style.corner_radius = static_cast<int>(std::clamp<std::int64_t>(
-                    intField(value, "corner_radius", 8), -kBrickMaxRadius, kBrickMaxRadius));
-                draft.style.comment = stringField(value, "comment");
+                draft.geometry = brick.geometry;
+                draft.style = brick.style;
+                draft.command_separator = brick.command_separator;
                 if (strutil::utf8Length(draft.style.comment) >
                     strutil::kMaxBrickCommentLength) {
                     result.error = "Комментарий кирпича длиннее 1024 символов";
                     return false;
                 }
-                const JsonValue* separator = value.get("command_separator");
-                draft.command_separator =
-                    separator != nullptr && separator->type == JsonValue::String
-                        ? separator->string
-                        : std::string(" ");
                 if (has_snippet) {
                     draft.title = title;
                     draft.body = body;
                     draft.tags = std::move(tags);
-                    draft.use_count = static_cast<int>(std::clamp<std::int64_t>(
-                        intField(*snippet_value, "use_count"), 0, std::numeric_limits<int>::max()));
-                    draft.created_at = intField(*snippet_value, "created_at");
-                    draft.last_used = intField(*snippet_value, "last_used");
+                    draft.use_count = brick.snippet->use_count;
+                    draft.created_at = brick.snippet->created_at;
+                    draft.last_used = brick.snippet->last_used;
                 }
                 int brick_id = 0;
                 if (duplicate_snippet) {
@@ -949,18 +821,15 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
                     existing[key] = ExistingSnippet{brick_id, bookmark_id};
                     ++result.added;
                 }
-                if (const JsonValue* children = value.get("children");
-                    children != nullptr && children->type == JsonValue::Array) {
-                    for (const JsonValue& child : children->array) {
-                        if (!importBrick(child, brick_id)) {
-                            return false;
-                        }
+                for (const Brick& child : brick.children) {
+                    if (!importBrick(child, brick_id)) {
+                        return false;
                     }
                 }
                 return true;
             };
 
-            for (const JsonValue& node : nodes->array) {
+            for (const Brick& node : bookmark.bricks) {
                 if (!importBrick(node, 0)) {
                     return false;
                 }
@@ -980,6 +849,10 @@ ImportResult importJson(SnippetStore& store, const std::string& path) try {
 } catch (const std::bad_alloc&) {
     ImportResult result;
     result.error = "Недостаточно памяти для импорта JSON";
+    return result;
+} catch (const std::exception& e) {
+    ImportResult result;
+    result.error = std::string("Ошибка импорта JSON: ") + e.what();
     return result;
 }
 

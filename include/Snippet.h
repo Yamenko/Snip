@@ -24,13 +24,3 @@ struct Bookmark {
     std::uint32_t color = 0;     // 0 — цвет темы
     std::int64_t deleted_at = 0; // 0 — активна, иначе время мягкого удаления
 };
-
-// Запись журнала (таблица logs) для страницы «О программе → Логи».
-struct LogEntry {
-    int id = 0;
-    std::int64_t created_at = 0; // Unix-время события в миллисекундах
-    std::string level;           // "INFO" или "ERROR"
-    std::string action;          // код операции: copy, add, update, delete, bookmark, settings, app...
-    std::string message;         // текст события (для ошибок — с описанием ошибки)
-    bool is_error = false;       // удобный флаг для фильтрации
-};

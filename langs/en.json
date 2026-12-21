@@ -4,13 +4,10 @@
     "\nBookmarks created: ": "\nBookmarks created: ",
     "\nSkipped (already present/invalid): ": "\nSkipped (already present/invalid): ",
     "%d ms": "%d ms",
-    "%d per page": "%d per page",
     "About": "About",
-    "Action": "Action",
     "Align:": "Align:",
     "Appearance": "Appearance",
     "Appearance...": "Appearance...",
-    "Back": "Back",
     "Background color": "Background color",
     "Between commands in a group; space by default": "Between commands in a group; space by default",
     "Bookmark color": "Bookmark color",
@@ -40,14 +37,10 @@
     "Edit": "Edit",
     "Edit snippet": "Edit snippet",
     "Enter a file path": "Enter a file path",
-    "Entries: %d": "Entries: %d",
-    "Errors only": "Errors only",
     "Exit": "Exit",
     "Export": "Export",
     "Export snippets": "Export snippets",
     "Export to JSON...": "Export to JSON...",
-    "Failed to open the database: %s": "Failed to open the database: %s",
-    "Failed to read logs: %s": "Failed to read logs: %s",
     "File": "File",
     "Font size": "Font size",
     "Free canvas": "Free canvas",
@@ -59,10 +52,6 @@
     "JSON file to import:": "JSON file to import:",
     "Language": "Language",
     "Left": "Left",
-    "Level": "Level",
-    "Logs": "Logs",
-    "Logs...": "Logs...",
-    "Message": "Message",
     "Middle": "Middle",
     "Move delay": "Move delay",
     "Name": "Name",
@@ -71,17 +60,12 @@
     "New bookmark...": "New bookmark...",
     "New snippet": "New snippet",
     "New snippet: name or command, Enter to add": "New snippet: name or command, Enter to add",
-    "Next": "Next",
-    "No errors.": "No errors.",
-    "No logs yet.": "No logs yet.",
     "Nothing found.": "Nothing found.",
-    "Page %d of %d": "Page %d of %d",
     "Permanently delete all bricks from the trash?": "Permanently delete all bricks from the trash?",
     "Properties…": "Properties…",
     "Purge": "Purge",
     "Purge deleted?": "Purge deleted?",
     "Purge deleted…": "Purge deleted…",
-    "Refresh": "Refresh",
     "Reset": "Reset",
     "Restore": "Restore",
     "Right": "Right",
@@ -96,7 +80,6 @@
     "Text color": "Text color",
     "This bookmark has no bricks yet.": "This bookmark has no bricks yet.",
     "This bookmark has no snippets yet — type below to add one.": "This bookmark has no snippets yet — type below to add one.",
-    "Time": "Time",
     "Top": "Top",
     "Trash": "Trash",
     "Vertical list": "Vertical list",
@@ -104,5 +87,259 @@
     "With spaces:": "With spaces:",
     "Without spaces:": "Without spaces:",
     "comma-separated: linux, git": "comma-separated: linux, git"
-  }
+  },
+  "errors": [
+    {
+      "id": 1,
+      "code": 1000,
+      "name": "unknown_error",
+      "msg": "Unknown error"
+    },
+    {
+      "id": 2,
+      "code": 1100,
+      "name": "setting_save_failed",
+      "msg": "Failed to save setting %s: %s"
+    },
+    {
+      "id": 3,
+      "code": 1101,
+      "name": "appearance_save_failed",
+      "msg": "Failed to save appearance: %s"
+    },
+    {
+      "id": 4,
+      "code": 1102,
+      "name": "bookmarks_read_failed",
+      "msg": "Failed to read bookmarks: %s"
+    },
+    {
+      "id": 5,
+      "code": 1103,
+      "name": "trash_read_failed",
+      "msg": "Failed to read trash: %s"
+    },
+    {
+      "id": 6,
+      "code": 1104,
+      "name": "brick_list_read_failed",
+      "msg": "Failed to read brick list: %s"
+    },
+    {
+      "id": 7,
+      "code": 1105,
+      "name": "search_failed",
+      "msg": "Search failed: %s"
+    },
+    {
+      "id": 8,
+      "code": 1106,
+      "name": "alignment_adjacent_required",
+      "msg": "Only adjacent bricks can be aligned"
+    },
+    {
+      "id": 9,
+      "code": 1107,
+      "name": "alignment_overlap",
+      "msg": "Alignment cancelled: bricks would overlap"
+    },
+    {
+      "id": 10,
+      "code": 1108,
+      "name": "alignment_failed",
+      "msg": "Failed to align bricks: %s"
+    },
+    {
+      "id": 11,
+      "code": 1109,
+      "name": "brick_order_save_failed",
+      "msg": "Failed to save brick order: %s"
+    },
+    {
+      "id": 12,
+      "code": 1110,
+      "name": "snippet_add_failed",
+      "msg": "Failed to add snippet to bookmark \"%s\": %s"
+    },
+    {
+      "id": 13,
+      "code": 1111,
+      "name": "snippet_update_failed",
+      "msg": "Failed to update snippet #%d: %s"
+    },
+    {
+      "id": 14,
+      "code": 1112,
+      "name": "snippet_delete_failed",
+      "msg": "Failed to delete snippet #%d: %s"
+    },
+    {
+      "id": 15,
+      "code": 1113,
+      "name": "bookmark_create_failed",
+      "msg": "Failed to create bookmark \"%s\": %s"
+    },
+    {
+      "id": 16,
+      "code": 1114,
+      "name": "bookmark_rename_failed",
+      "msg": "Failed to rename bookmark #%d to \"%s\": %s"
+    },
+    {
+      "id": 17,
+      "code": 1115,
+      "name": "bookmark_delete_failed",
+      "msg": "Failed to delete bookmark \"%s\": %s"
+    },
+    {
+      "id": 18,
+      "code": 1116,
+      "name": "trash_purge_failed",
+      "msg": "Failed to purge trash: %s"
+    },
+    {
+      "id": 19,
+      "code": 1117,
+      "name": "brick_update_failed",
+      "msg": "Failed to update brick #%d: %s"
+    },
+    {
+      "id": 20,
+      "code": 1118,
+      "name": "command_separator_empty",
+      "msg": "Command separator cannot be empty"
+    },
+    {
+      "id": 21,
+      "code": 1119,
+      "name": "file_path_empty",
+      "msg": "Enter a file path"
+    },
+    {
+      "id": 22,
+      "code": 1120,
+      "name": "brick_place_failed",
+      "msg": "Failed to place brick"
+    },
+    {
+      "id": 23,
+      "code": 1121,
+      "name": "brick_group_place_failed",
+      "msg": "Failed to place brick group"
+    },
+    {
+      "id": 24,
+      "code": 1122,
+      "name": "brick_parent_not_found",
+      "msg": "Failed to grow parent: brick not found"
+    },
+    {
+      "id": 25,
+      "code": 1123,
+      "name": "brick_parent_grow_failed",
+      "msg": "Failed to grow parent: %s"
+    },
+    {
+      "id": 26,
+      "code": 1124,
+      "name": "brick_tree_reload_failed",
+      "msg": "Failed to reload brick tree: %s"
+    },
+    {
+      "id": 27,
+      "code": 1125,
+      "name": "brick_move_no_space",
+      "msg": "Failed to move brick: no free space"
+    },
+    {
+      "id": 28,
+      "code": 1126,
+      "name": "brick_move_failed",
+      "msg": "Failed to move brick: %s"
+    },
+    {
+      "id": 29,
+      "code": 1127,
+      "name": "group_common_parent_required",
+      "msg": "Group can only be moved within a common parent of adjacent bricks"
+    },
+    {
+      "id": 30,
+      "code": 1128,
+      "name": "group_move_no_space",
+      "msg": "Failed to move group: no free space"
+    },
+    {
+      "id": 31,
+      "code": 1129,
+      "name": "group_move_failed",
+      "msg": "Failed to move group: %s"
+    },
+    {
+      "id": 32,
+      "code": 1130,
+      "name": "copy_statistics_failed",
+      "msg": "Command copied, but failed to update usage statistics: %s"
+    },
+    {
+      "id": 33,
+      "code": 1131,
+      "name": "brick_restore_failed",
+      "msg": "Failed to restore brick: %s"
+    },
+    {
+      "id": 34,
+      "code": 1132,
+      "name": "brick_delete_failed",
+      "msg": "Failed to delete brick: %s"
+    },
+    {
+      "id": 35,
+      "code": 1133,
+      "name": "empty_brick_create_failed",
+      "msg": "Failed to create empty brick: %s"
+    },
+    {
+      "id": 36,
+      "code": 1134,
+      "name": "brick_resize_failed",
+      "msg": "Failed to resize brick: %s"
+    },
+    {
+      "id": 37,
+      "code": 1200,
+      "name": "storage_operation_failed",
+      "msg": "Storage operation failed: %s"
+    },
+    {
+      "id": 38,
+      "code": 2200,
+      "name": "storage_open_failed",
+      "msg": "Failed to open the database: %s"
+    },
+    {
+      "id": 39,
+      "code": 1300,
+      "name": "window_state_save_failed",
+      "msg": "Failed to save window geometry: %s"
+    },
+    {
+      "id": 40,
+      "code": 1400,
+      "name": "json_export_failed",
+      "msg": "JSON export to %s failed: %s"
+    },
+    {
+      "id": 41,
+      "code": 1401,
+      "name": "json_import_failed",
+      "msg": "JSON import from %s failed: %s"
+    },
+    {
+      "id": 42,
+      "code": 1500,
+      "name": "language_load_failed",
+      "msg": "Failed to load UI language \"%s\": %s"
+    }
+  ]
 }

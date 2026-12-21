@@ -1,4 +1,4 @@
-// snip — загрузка языковых файлов и перевод строк интерфейса.
+// snip — загрузка языковых файлов, строк интерфейса и каталога ошибок.
 
 #include "Localization.h"
 
@@ -20,9 +20,11 @@ constexpr std::size_t kMaxLanguageFileBytes = 4 * 1024 * 1024;
 struct LanguageData {
     std::string name;
     std::map<std::string, std::string, std::less<>> strings;
+    errors::Catalog errors;
 };
 
-bool loadLanguageFile(const std::filesystem::path& path, LanguageData& out, std::string& error) {
+bool loadLanguageFile(const std::filesystem::path& path, LanguageData& out,
+                      std::string& error) {
     std::error_code ec;
     const std::uintmax_t file_size = std::filesystem::file_size(path, ec);
     if (ec) {
@@ -46,33 +48,54 @@ bool loadLanguageFile(const std::filesystem::path& path, LanguageData& out, std:
         return false;
     }
 
-    json::JsonParser parser(text);
-    json::JsonValue root;
+    json::Json root;
     std::string parse_error;
-    if (!parser.parse(root, parse_error) || root.type != json::JsonValue::Object) {
+    if (!json::parse(text, root, parse_error) || !root.is_object()) {
         error = path.u8string() + ": " +
                 (parse_error.empty() ? "корень должен быть JSON-объектом" : parse_error);
         return false;
     }
-    if (const json::JsonValue* language = root.get("language")) {
-        if (language->type != json::JsonValue::String) {
+    if (const auto language = root.find("language"); language != root.end()) {
+        if (!language->is_string()) {
             error = path.u8string() + ": поле language должно быть строкой";
             return false;
         }
-        out.name = language->string;
+        out.name = language->get<std::string>();
     }
-    if (const json::JsonValue* strings = root.get("strings")) {
-        if (strings->type != json::JsonValue::Object) {
+    if (const auto strings = root.find("strings"); strings != root.end()) {
+        if (!strings->is_object()) {
             error = path.u8string() + ": поле strings должно быть объектом";
             return false;
         }
-        for (const auto& [key, value] : strings->object) {
-            if (value.type != json::JsonValue::String) {
+        for (auto it = strings->begin(); it != strings->end(); ++it) {
+            if (!it.value().is_string()) {
                 error = path.u8string() + ": поле strings должно содержать только строки";
                 return false;
             }
-            out.strings.insert_or_assign(key, value.string);
+            out.strings.insert_or_assign(it.key(), it.value().get<std::string>());
         }
+    }
+    if (const auto errors_json = root.find("errors"); errors_json != root.end()) {
+        if (!errors_json->is_array()) {
+            error = path.u8string() + ": поле errors должно быть массивом";
+            return false;
+        }
+        errors::Catalog loaded;
+        for (const json::Json& item : *errors_json) {
+            errors::Entry entry;
+            try {
+                entry = item.get<errors::Entry>();
+            } catch (const std::exception& e) {
+                error = path.u8string() + ": некорректная запись errors: " + e.what();
+                return false;
+            }
+            std::string add_error;
+            if (!loaded.add(std::move(entry), add_error)) {
+                error = path.u8string() + ": " + add_error;
+                return false;
+            }
+        }
+        out.errors = std::move(loaded);
     }
     return true;
 }
@@ -81,7 +104,6 @@ bool loadLanguageFile(const std::filesystem::path& path, LanguageData& out, std:
 
 void Catalog::discover(const std::filesystem::path& directory) {
     languages_.clear();
-    directory_ = directory;
     std::error_code ec;
     if (std::filesystem::is_directory(directory, ec)) {
         std::filesystem::directory_iterator it(directory, ec);
@@ -129,24 +151,8 @@ bool Catalog::select(const std::string& language_code, std::string& error) {
         error = std::move(load_error);
         return false;
     }
-    // Сообщения журнала лежат отдельно от строк интерфейса: langs/logs/<code>.json.
-    // Файл необязателен: без него остаются английские исходные строки.
-    if (!directory_.empty()) {
-        const std::filesystem::path log_file =
-            directory_ / "logs" / (found->code + ".json");
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(log_file, ec)) {
-            LanguageData logs;
-            if (!loadLanguageFile(log_file, logs, load_error)) {
-                error = std::move(load_error);
-                return false;
-            }
-            for (auto& [key, value] : logs.strings) {
-                data.strings.insert_or_assign(std::move(key), std::move(value));
-            }
-        }
-    }
     strings_ = std::move(data.strings);
+    errors_ = std::move(data.errors);
     current_code_ = found->code;
     return true;
 }
@@ -157,6 +163,22 @@ const char* Catalog::text(const char* source) const noexcept {
     }
     const auto found = strings_.find(source);
     return found == strings_.end() ? source : found->second.c_str();
+}
+
+const errors::Entry* Catalog::error(const char* name) const noexcept {
+    return name != nullptr ? errors_.find(name) : nullptr;
+}
+
+const char* Catalog::errorText(const char* name) const noexcept {
+    if (name == nullptr) {
+        return "";
+    }
+    const char* message = errors_.message(name);
+    return message != nullptr ? message : name;
+}
+
+int Catalog::errorCode(const char* name) const noexcept {
+    return name != nullptr ? errors_.code(name) : 0;
 }
 
 std::filesystem::path defaultDirectory() {

@@ -90,12 +90,6 @@ public:
     // Сниппеты закладки (с необязательным фильтром по названию/телу).
     std::vector<Snippet> getBookmarkSnippets(int bookmark_id, const std::string& filter = {});
 
-    // Журнал событий (таблица logs): время (мс), уровень, действие, сообщение, ошибка.
-    bool addLog(const std::string& action, const std::string& message, bool is_error = false);
-    int countLogs(bool errors_only = false);
-    // Страница логов, новые сверху (ORDER BY id DESC).
-    std::vector<LogEntry> getLogs(int offset, int limit, bool errors_only = false);
-
     // Настройки key-value в таблице settings (параметры окна и т.п.).
     bool setSetting(const std::string& key, const std::string& value);
     // Возвращает значение или fallback, если ключ не найден / произошла ошибка.
@@ -133,11 +127,9 @@ private:
         std::unordered_map<int, std::vector<std::string>>& tags);
     std::vector<Snippet> query(const std::string& filter, int bookmark_id = 0, bool trashed = false);
     void rollbackQuietly();
-    bool pruneLogs();
 
     sqlite3* db_ = nullptr;
     int transaction_depth_ = 0;
     bool transaction_aborted_ = false;
-    int log_writes_since_prune_ = 0;
     std::string last_error_;
 };
