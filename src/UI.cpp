@@ -36,6 +36,8 @@ struct BrickRow {
 };
 
 struct State {
+    explicit State(localization::Catalog& language) : language(language) {}
+
     std::string search;
     bool search_open = false;
     bool focus_search = false;
@@ -50,7 +52,6 @@ struct State {
     bool trash_selected = false;
     int trash_count = 0;
     bool purge_confirm_open = false;
-    std::string general_error;
     std::string status_error;
     PressGesture press;
     DragGesture select_drag;
@@ -113,8 +114,7 @@ struct State {
     std::string interaction_mode = "copy_on_click";
     bool move_delay_loaded = false;
     int move_delay_ms = 250;
-    localization::Catalog language;
-    bool language_loaded = false;
+    localization::Catalog& language;
     std::string language_error;
     appearance::Settings look;
 
@@ -239,16 +239,15 @@ const char* activeBookmarkName(const State& s) {
 }
 
 bool saveSetting(State& s, SnippetStore& store, const std::string& key,
-                 const std::string& value, const std::string& success_log) {
+                 const std::string& value) {
     if (store.setSetting(key, value)) {
-        if (!success_log.empty()) {
-            store.addLog("settings", success_log);
-        }
         return true;
     }
     s.status_error = store.lastError();
-    store.addLog("settings", "Не удалось сохранить настройку " + key + ": " +
-                                 s.status_error, true);
+    store.addLog("settings", strutil::format(
+                                 s.language.text("Failed to save setting %s: %s"),
+                                 key.c_str(), s.status_error.c_str()),
+                 true);
     return false;
 }
 
@@ -258,9 +257,23 @@ bool saveAppearance(State& s, SnippetStore& store) {
         return true;
     }
     s.status_error = store.lastError();
-    store.addLog("settings", "Не удалось сохранить внешний вид: " + s.status_error, true);
+    store.addLog("settings", strutil::format(
+                                 s.language.text("Failed to save appearance: %s"),
+                                 s.status_error.c_str()),
+                 true);
     s.appearance_dirty = false; // не повторяем запись каждый кадр при постоянной ошибке
     return false;
+}
+
+void logMessage(State& s, SnippetStore& store, const char* action,
+                const char* key, bool is_error = false) {
+    store.addLog(action, s.language.text(key), is_error);
+}
+
+template <typename... Args>
+void logMessagef(State& s, SnippetStore& store, const char* action,
+                 const char* key, bool is_error, Args... args) {
+    store.addLog(action, strutil::format(s.language.text(key), args...), is_error);
 }
 
 // Правая мета-строка блока: [теги] и счётчик использований.
@@ -322,8 +335,8 @@ bool growParentForIncoming(State& s, SnippetStore& store, std::vector<Brick>& ro
                            const std::vector<BrickGeometry>& incoming) {
     const auto updates = planParentGrowth(roots, parent_id, replaced, incoming);
     if (!updates.has_value()) {
-        s.status_error = "Не удалось вырастить родителя: кирпич не найден";
-        store.addLog("reorder", s.status_error, true);
+        s.status_error = s.language.text("Failed to grow parent: brick not found");
+        logMessage(s, store, "reorder", "Failed to grow parent: brick not found", true);
         return false;
     }
     if (updates->empty()) {
@@ -331,13 +344,15 @@ bool growParentForIncoming(State& s, SnippetStore& store, std::vector<Brick>& ro
     }
     if (!store.applyBrickGeometryPlan(*updates)) {
         s.status_error = store.lastError();
-        store.addLog("reorder", "Не удалось вырастить родителя: " + s.status_error, true);
+        logMessagef(s, store, "reorder", "Failed to grow parent: %s", true,
+                    s.status_error.c_str());
         return false;
     }
     roots = store.getBrickTree(s.active_bookmark);
     if (roots.empty() && !store.lastError().empty()) {
         s.status_error = store.lastError();
-        store.addLog("reorder", "Не удалось перечитать дерево: " + s.status_error, true);
+        logMessagef(s, store, "reorder", "Failed to reload brick tree: %s", true,
+                    s.status_error.c_str());
         return false;
     }
     return true;
@@ -350,7 +365,7 @@ bool commitSingleDrop(State& s, SnippetStore& store, std::vector<Brick> roots, i
         BrickDropPlan plan = planBrickDrop(roots, brick_id, cell_x, cell_y);
         if (!plan.valid) {
             if (plan.parent_id <= 0) {
-                failure = "Не удалось определить место для кирпича";
+                failure = s.language.text("Failed to place brick");
                 return false;
             }
             if (!growParentForIncoming(s, store, roots, plan.parent_id, {}, {plan.geometry})) {
@@ -360,7 +375,7 @@ bool commitSingleDrop(State& s, SnippetStore& store, std::vector<Brick> roots, i
             plan = planBrickDrop(roots, brick_id, cell_x, cell_y);
         }
         if (!plan.valid) {
-            failure = "Не удалось определить место для кирпича";
+            failure = s.language.text("Failed to place brick");
             return false;
         }
         if (const auto layout = planDropWithPush(roots, brick_id, plan); layout.has_value()) {
@@ -377,7 +392,6 @@ bool commitSingleDrop(State& s, SnippetStore& store, std::vector<Brick> roots, i
         }
         const auto fitted = fitDropGeometry(roots, brick_id, plan);
         if (!fitted.has_value()) {
-            failure = "Не удалось переместить кирпич: нет свободного места";
             return false;
         }
         if (!store.moveBrick(brick_id, plan.parent_id, *fitted)) {
@@ -388,13 +402,19 @@ bool commitSingleDrop(State& s, SnippetStore& store, std::vector<Brick> roots, i
     });
     if (moved) {
         s.status_error.clear();
-        store.addLog("reorder", "Кирпич #" + std::to_string(brick_id) + " перемещён");
+    } else if (!failure.empty()) {
+        s.status_error = failure;
+        store.addLog("reorder", failure, true);
     } else {
-        const std::string error = !failure.empty() ? failure : store.lastError();
-        s.status_error = error.empty() ? "Не удалось переместить кирпич: нет свободного места"
-                                       : error;
-        store.addLog("reorder", "Не удалось переместить кирпич: " +
-                                    (error.empty() ? "нет свободного места" : error), true);
+        const std::string error = store.lastError();
+        if (!error.empty()) {
+            s.status_error = error;
+            logMessagef(s, store, "reorder", "Failed to move brick: %s", true,
+                        error.c_str());
+        } else {
+            s.status_error = s.language.text("Failed to move brick: no free space");
+            logMessage(s, store, "reorder", "Failed to move brick: no free space", true);
+        }
     }
     s.dirty = true;
     return moved;
@@ -421,13 +441,13 @@ bool commitGroupDrop(State& s, SnippetStore& store, std::vector<Brick> roots,
                      int cell_x, int cell_y) {
     BrickGroupDropPlan plan = planBrickGroupDrop(roots, selected, lead_id, cell_x, cell_y);
     if (!plan.valid) {
-        s.status_error =
-            "Группу можно перемещать только внутри общего родителя соседних кирпичей";
-        store.addLog("reorder", s.status_error, true);
+        s.status_error = s.language.text(
+            "Group can only be moved within a common parent of adjacent bricks");
+        logMessage(s, store, "reorder",
+                   "Group can only be moved within a common parent of adjacent bricks", true);
         return false;
     }
     std::string failure;
-    std::size_t moved_count = 0;
     const bool moved = store.runInTransaction([&]() -> bool {
         if (plan.parent_id > 0) {
             std::vector<BrickGeometry> incoming;
@@ -441,13 +461,12 @@ bool commitGroupDrop(State& s, SnippetStore& store, std::vector<Brick> roots,
             }
             plan = planBrickGroupDrop(roots, selected, lead_id, cell_x, cell_y);
             if (!plan.valid) {
-                failure = "Не удалось определить место для группы кирпичей";
+                failure = s.language.text("Failed to place brick group");
                 return false;
             }
         }
         const auto layout = planGroupDropWithPush(roots, plan);
         if (!layout.has_value()) {
-            failure = "Не удалось переместить группу: нет свободного места";
             return false;
         }
         std::vector<BrickGeometryUpdate> updates = layout->sibling_updates;
@@ -456,21 +475,27 @@ bool commitGroupDrop(State& s, SnippetStore& store, std::vector<Brick> roots,
             failure = store.lastError();
             return false;
         }
-        moved_count = layout->moving.size();
         return true;
     });
     if (!moved) {
-        s.status_error = !failure.empty() ? failure : store.lastError();
-        if (s.status_error.empty()) {
-            s.status_error = "Не удалось переместить группу: нет свободного места";
+        if (!failure.empty()) {
+            s.status_error = failure;
+            store.addLog("reorder", failure, true);
+        } else {
+            const std::string error = store.lastError();
+            if (!error.empty()) {
+                s.status_error = error;
+                logMessagef(s, store, "reorder", "Failed to move group: %s", true,
+                            error.c_str());
+            } else {
+                s.status_error = s.language.text("Failed to move group: no free space");
+                logMessage(s, store, "reorder", "Failed to move group: no free space", true);
+            }
         }
-        store.addLog("reorder", "Не удалось переместить группу: " + s.status_error, true);
         s.dirty = true;
         return false;
     }
     s.status_error.clear();
-    store.addLog("reorder", "Перемещена группа из " +
-                                std::to_string(moved_count) + " кирпичей");
     s.dirty = true;
     return true;
 }
@@ -530,18 +555,18 @@ void updateDropPreview(State& s, const std::vector<Brick>& roots, const ImVec2& 
 }
 
 // Короткий клик всегда копирует корневой кирпич и всё его поддерево.
-void copyBrickToClipboard(SnippetStore& store, const Brick& root) {
+void copyBrickToClipboard(State& s, SnippetStore& store, const Brick& root) {
     std::vector<int> ids;
     const std::string command = composeBrickCommand(root, ids);
     if (command.empty() || ids.empty()) {
         return;
     }
     ImGui::SetClipboardText(command.c_str());
-    if (store.incrementUse(ids)) {
-        store.addLog("copy", "Скопировано кирпичей/сниппетов: " + std::to_string(ids.size()));
-    } else {
+    if (!store.incrementUse(ids)) {
         const std::string error = store.lastError();
-        store.addLog("copy", "Команда скопирована, но не удалось обновить статистику: " + error, true);
+        logMessagef(s, store, "copy",
+                    "Command copied, but failed to update usage statistics: %s", true,
+                    error.c_str());
     }
 }
 
@@ -559,10 +584,10 @@ void drawBrickContextMenu(SnippetStore& store, State& s, const Brick& brick, con
         if (ImGui::MenuItem(s.language.text("Restore"))) {
             if (store.restoreFromTrash(brick.id)) {
                 s.status_error.clear();
-                store.addLog("trash", "Восстановлен кирпич #" + std::to_string(brick.id));
             } else {
                 s.status_error = store.lastError();
-                store.addLog("trash", "Не удалось восстановить кирпич: " + s.status_error, true);
+                logMessagef(s, store, "trash", "Failed to restore brick: %s", true,
+                            s.status_error.c_str());
             }
             s.bookmarks_dirty = true;
             s.dirty = true;
@@ -586,10 +611,10 @@ void drawBrickContextMenu(SnippetStore& store, State& s, const Brick& brick, con
     } else if (ImGui::MenuItem(s.language.text("Delete brick"))) {
         if (store.trashBrick(brick.id)) {
             s.status_error.clear();
-            store.addLog("delete", "Кирпич #" + std::to_string(brick.id) + " перемещён в корзину");
         } else {
             s.status_error = store.lastError();
-            store.addLog("delete", "Не удалось удалить кирпич: " + s.status_error, true);
+            logMessagef(s, store, "delete", "Failed to delete brick: %s", true,
+                        s.status_error.c_str());
         }
         s.dirty = true;
         s.bookmarks_dirty = true;
@@ -612,13 +637,13 @@ void drawCanvasContextMenu(SnippetStore& store, State& s) {
             {s.canvas_menu_cell_x, s.canvas_menu_cell_y, kBrickMinWidth, kBrickMinHeight});
         if (created > 0) {
             s.status_error.clear();
-            store.addLog("add", "Создан пустой кирпич #" + std::to_string(created));
             s.selected_bricks.clear();
             s.selected_bricks.insert(created);
             s.dirty = true;
         } else {
             s.status_error = store.lastError();
-            store.addLog("add", "Не удалось создать пустой кирпич: " + s.status_error, true);
+            logMessagef(s, store, "add", "Failed to create empty brick: %s", true,
+                        s.status_error.c_str());
         }
     }
     ImGui::Separator();
@@ -715,7 +740,7 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
             if (ImGui::IsMouseDoubleClicked(0)) {
                 s.select_drag.cancel();
                 s.press.cancel();
-                copyBrickToClipboard(store, root);
+                copyBrickToClipboard(s, store, root);
                 s.dirty = true;
             } else {
                 if (s.selected_bricks.count(brick.id) == 0) {
@@ -800,10 +825,10 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
         if (!ImGui::GetIO().MouseDown[0]) {
             s.resizing_brick = false;
             s.resize_brick_id = 0;
-            if (store.setBrickGeometry(brick.id, target)) {
-                store.addLog("update", "Изменён размер кирпича #" + std::to_string(brick.id));
-            } else {
-                store.addLog("update", "Не удалось изменить размер кирпича: " + store.lastError(), true);
+            if (!store.setBrickGeometry(brick.id, target)) {
+                const std::string error = store.lastError();
+                logMessagef(s, store, "update", "Failed to resize brick: %s", true,
+                            error.c_str());
             }
             s.dirty = true;
         } else {
@@ -833,7 +858,8 @@ void drawFreeBrick(State& s, SnippetStore& store, const Brick& brick, const Bric
 
 } // namespace
 
-Ui::Ui() : state_(std::make_unique<ui_detail::State>()) {}
+Ui::Ui(localization::Catalog& language)
+    : state_(std::make_unique<ui_detail::State>(language)) {}
 
 Ui::~Ui() = default;
 
@@ -883,17 +909,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         s.press.setLongPressSeconds(static_cast<float>(s.move_delay_ms) / 1000.0f);
         s.move_delay_loaded = true;
     }
-    if (!s.language_loaded) {
-        s.language.discover(localization::defaultDirectory());
-        const std::string saved_language = store.getSetting("ui_language", "en");
-        std::string language_error;
-        if (!s.language.select(saved_language, language_error)) {
-            store.addLog("settings", "Не удалось загрузить язык интерфейса «" + saved_language +
-                                         "»: " + language_error, true);
-            s.language.select("en", language_error);
-        }
-        s.language_loaded = true;
-    }
+    // Язык загружен в main() до создания Ui и остаётся общим для UI и журнала.
 
     const ImGuiStyle& style = ImGui::GetStyle();
     const ImVec4 bg = style.Colors[ImGuiCol_WindowBg];
@@ -965,7 +981,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         std::vector<Bookmark> loaded_bookmarks = store.getBookmarks();
         if (!store.lastError().empty()) {
             s.status_error = store.lastError();
-            store.addLog("list", "Ошибка чтения закладок: " + s.status_error, true);
+            logMessagef(s, store, "list", "Failed to read bookmarks: %s", true,
+                        s.status_error.c_str());
         } else {
             s.bookmarks = std::move(loaded_bookmarks);
         }
@@ -979,7 +996,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
         const std::vector<Brick> trash = store.getTrashBricks();
         if (!store.lastError().empty()) {
             s.status_error = store.lastError();
-            store.addLog("list", "Ошибка чтения корзины: " + s.status_error, true);
+            logMessagef(s, store, "list", "Failed to read trash: %s", true,
+                        s.status_error.c_str());
         } else {
             s.trash_count = count_bricks(count_bricks, trash);
             if (s.trash_count == 0) {
@@ -1080,7 +1098,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                                              : store.getBrickTree(s.active_bookmark);
         if (!store.lastError().empty()) {
             s.status_error = store.lastError();
-            store.addLog("list", "Ошибка чтения списка кирпичей: " + s.status_error, true);
+            logMessagef(s, store, "list", "Failed to read brick list: %s", true,
+                        s.status_error.c_str());
             s.dirty = false;
         } else {
             std::unordered_set<int> matches;
@@ -1091,7 +1110,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                                                        : store.search(s.search);
                 if (!store.lastError().empty()) {
                     s.status_error = store.lastError();
-                    store.addLog("list", "Ошибка поиска: " + s.status_error, true);
+                    logMessagef(s, store, "list", "Search failed: %s", true,
+                                s.status_error.c_str());
                     search_ok = false;
                 } else {
                     for (const Snippet& snippet : found) {
@@ -1131,6 +1151,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                             s.language.text("Deleted bricks — right-click to restore"));
         ImGui::SameLine();
         if (ImGui::Button(s.language.text("Purge deleted…"))) {
+            s.status_error.clear();
             s.purge_confirm_open = true;
         }
     }
@@ -1169,7 +1190,8 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 }
             }
             if (!same_parent) {
-                store.addLog("layout", "Выровнять можно только соседние кирпичи", true);
+                s.status_error = s.language.text("Only adjacent bricks can be aligned");
+                logMessage(s, store, "layout", "Only adjacent bricks can be aligned", true);
                 continue;
             }
             if (parent_id == 0) {
@@ -1221,15 +1243,16 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 }
             }
             if (overlap) {
-                s.status_error = "Выравнивание отменено: кирпичи пересекутся";
-                store.addLog("layout", s.status_error, true);
+                s.status_error = s.language.text("Alignment cancelled: bricks would overlap");
+                logMessage(s, store, "layout",
+                           "Alignment cancelled: bricks would overlap", true);
             } else if (updates.empty() || store.setBrickGeometryBatch(updates)) {
                 s.status_error.clear();
-                store.addLog("layout", "Кирпичи выровнены");
                 s.dirty = true;
             } else {
                 s.status_error = store.lastError();
-                store.addLog("layout", "Не удалось выровнять кирпичи: " + s.status_error, true);
+                logMessagef(s, store, "layout", "Failed to align bricks: %s", true,
+                            s.status_error.c_str());
             }
         }
     }
@@ -1272,7 +1295,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                         for (const ui_detail::BrickRow& row : s.list) {
                             if (row.brick != nullptr && row.root != nullptr &&
                                 row.brick->id == event.source_id) {
-                                copyBrickToClipboard(store, *row.root);
+                                copyBrickToClipboard(s, store, *row.root);
                                 s.dirty = true;
                                 break;
                             }
@@ -1396,7 +1419,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 s.drag_plan = {};
             }
         } else if (pressed && !s.trash_selected) {
-            copyBrickToClipboard(store, *row.root);
+            copyBrickToClipboard(s, store, *row.root);
             s.dirty = true;
         }
 
@@ -1458,7 +1481,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                     for (const ui_detail::BrickRow& row : s.list) {
                         if (row.brick != nullptr && row.root != nullptr &&
                             row.brick->id == event.source_id) {
-                            copyBrickToClipboard(store, *row.root);
+                            copyBrickToClipboard(s, store, *row.root);
                             s.dirty = true;
                             break;
                         }
@@ -1487,12 +1510,10 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                     if (source_index >= 0 && source_index != target_index &&
                         store.reorderBricks(s.active_bookmark, 0, ids)) {
                         s.status_error.clear();
-                        store.addLog("reorder", "Изменён порядок кирпичей в закладке «" +
-                                                    std::string(activeBookmarkName(s)) + "»");
                     } else if (source_index >= 0 && source_index != target_index) {
                         s.status_error = store.lastError();
-                        store.addLog("reorder", "Не удалось сохранить порядок кирпичей: " +
-                                                    s.status_error, true);
+                        logMessagef(s, store, "reorder", "Failed to save brick order: %s",
+                                    true, s.status_error.c_str());
                     }
                     s.dirty = true;
                 }
@@ -1551,12 +1572,13 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                     s.new_text.clear();
                     s.search.clear();
                     s.dirty = true;
-                    store.addLog("add", "Добавлен сниппет #" + std::to_string(new_id) +
-                                             " в закладку «" + bookmark_name + "»");
+                    logMessagef(s, store, "add", "Snippet #%d added to bookmark \"%s\"",
+                                false, new_id, bookmark_name.c_str());
                 } else {
                     s.add_error = store.lastError();
-                    store.addLog("add", "Не удалось добавить сниппет в закладку «" +
-                                             bookmark_name + "»: " + s.add_error, true);
+                    logMessagef(s, store, "add",
+                                "Failed to add snippet to bookmark \"%s\": %s", true,
+                                bookmark_name.c_str(), s.add_error.c_str());
                 }
             }
             s.focus_new = true; // можно сразу вводить следующую строку
@@ -1619,13 +1641,13 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             ImGui::Spacing();
             if (ImGui::Button(s.language.text("Save"))) {
                 if (store.update(s.edit_id, s.title, s.body, parseTags(s.tags.c_str()))) {
-                    store.addLog("update", "Изменён сниппет #" + std::to_string(s.edit_id));
+                    logMessagef(s, store, "update", "Snippet #%d updated", false, s.edit_id);
                     s.dirty = true;
                     open = false;
                 } else {
                     s.form_error = store.lastError();
-                    store.addLog("update", "Не удалось изменить сниппет #" + std::to_string(s.edit_id) +
-                                               ": " + s.form_error, true);
+                    logMessagef(s, store, "update", "Failed to update snippet #%d: %s",
+                                true, s.edit_id, s.form_error.c_str());
                 }
             }
             ImGui::SameLine();
@@ -1661,15 +1683,15 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             if (ImGui::Button(s.language.text("Delete"))) {
                 const int id = s.delete_id;
                 if (store.remove(id)) {
-                    store.addLog("delete", "Удалён сниппет #" + std::to_string(id));
+                    logMessagef(s, store, "delete", "Snippet #%d deleted", false, id);
                     s.status_error.clear();
                     s.dirty = true;
                     s.bookmarks_dirty = true;
                     open = false;
                 } else {
                     s.delete_error = store.lastError();
-                    store.addLog("delete", "Не удалось удалить сниппет #" +
-                                               std::to_string(id) + ": " + s.delete_error, true);
+                    logMessagef(s, store, "delete", "Failed to delete snippet #%d: %s",
+                                true, id, s.delete_error.c_str());
                 }
             }
             ImGui::SameLine();
@@ -1724,12 +1746,13 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                         s.resizing_brick = false;
                         s.resize_brick_id = 0;
                         s.dirty = true;
-                        store.addLog("bookmark", "Создана закладка «" + name + "» (#" +
-                                                     std::to_string(new_id) + ")");
+                        logMessagef(s, store, "bookmark", "Bookmark \"%s\" created (#%d)",
+                                    false, name.c_str(), new_id);
                     } else {
                         s.bookmark_error = store.lastError();
-                        store.addLog("bookmark", "Не удалось создать закладку «" + name + "»: " +
-                                                     s.bookmark_error, true);
+                        logMessagef(s, store, "bookmark",
+                                    "Failed to create bookmark \"%s\": %s", true,
+                                    name.c_str(), s.bookmark_error.c_str());
                     }
                 } else {
                     ok = store.runInTransaction([&]() -> bool {
@@ -1737,13 +1760,14 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                                store.setBookmarkColor(s.bookmark_edit_id, color);
                     });
                     if (ok) {
-                        store.addLog("bookmark", "Закладка #" + std::to_string(s.bookmark_edit_id) +
-                                                     " изменена: «" + name + "»");
+                        logMessagef(s, store, "bookmark", "Bookmark #%d renamed to \"%s\"",
+                                    false, s.bookmark_edit_id, name.c_str());
                     } else {
                         s.bookmark_error = store.lastError();
-                        store.addLog("bookmark", "Не удалось переименовать закладку #" +
-                                                     std::to_string(s.bookmark_edit_id) + " в «" + name +
-                                                     "»: " + s.bookmark_error, true);
+                        logMessagef(s, store, "bookmark",
+                                    "Failed to rename bookmark #%d to \"%s\": %s", true,
+                                    s.bookmark_edit_id, name.c_str(),
+                                    s.bookmark_error.c_str());
                     }
                 }
                 // Даже при ошибке перечитываем список: транзакция могла быть
@@ -1787,16 +1811,18 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 const int id = s.delete_bookmark_id;
                 const std::string name = s.delete_bookmark_name;
                 if (store.removeBookmark(id)) {
-                    store.addLog("bookmark", "Удалена закладка «" + name + "» (#" +
-                                                 std::to_string(id) + ") в корзину");
+                    logMessagef(s, store, "bookmark",
+                                "Bookmark \"%s\" (#%d) moved to trash", false,
+                                name.c_str(), id);
                     s.status_error.clear();
                     s.bookmarks_dirty = true;
                     s.dirty = true;
                     open = false;
                 } else {
                     s.delete_bookmark_error = store.lastError();
-                    store.addLog("bookmark", "Не удалось удалить закладку «" + name +
-                                                 "»: " + s.delete_bookmark_error, true);
+                    logMessagef(s, store, "bookmark",
+                                "Failed to delete bookmark \"%s\": %s", true,
+                                name.c_str(), s.delete_bookmark_error.c_str());
                 }
             }
             ImGui::SameLine();
@@ -1829,28 +1855,29 @@ void Ui::draw(SnippetStore& store, bool& quit) {
             ImGui::Spacing();
             if (ImGui::Button(s.language.text("Purge"))) {
                 if (store.purgeTrash()) {
-                    store.addLog("trash", "Корзина очищена");
+                    logMessage(s, store, "trash", "Trash purged");
                     s.trash_selected = false;
                     s.bookmarks_dirty = true;
                     s.dirty = true;
                     open = false;
                 } else {
-                    store.addLog("trash", "Не удалось очистить корзину: " + store.lastError(), true);
-                    s.general_error = store.lastError();
+                    s.status_error = store.lastError();
+                    logMessagef(s, store, "trash", "Failed to purge trash: %s", true,
+                                s.status_error.c_str());
                 }
             }
             ImGui::SameLine();
             if (ImGui::Button(s.language.text("Cancel"))) {
                 open = false;
             }
-            if (!s.general_error.empty()) {
-                ImGui::TextColored(red, "%s", s.general_error.c_str());
+            if (!s.status_error.empty()) {
+                ImGui::TextColored(red, "%s", s.status_error.c_str());
             }
         }
         ImGui::End();
         if (!open) {
             s.purge_confirm_open = false;
-            s.general_error.clear();
+            s.status_error.clear();
         }
     }
 
@@ -1911,14 +1938,12 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                     s.brick_error = s.language.text("Command separator cannot be empty");
                 } else if (store.setBrickProperties(s.brick_props_id, brick_style,
                                                     s.brick_command_separator)) {
-                    store.addLog("update", "Изменены свойства кирпича #" +
-                                               std::to_string(s.brick_props_id));
                     s.dirty = true;
                     open = false;
                 } else {
                     s.brick_error = store.lastError();
-                    store.addLog("update", "Не удалось изменить кирпич #" +
-                                               std::to_string(s.brick_props_id) + ": " + s.brick_error, true);
+                    logMessagef(s, store, "update", "Failed to update brick #%d: %s",
+                                true, s.brick_props_id, s.brick_error.c_str());
                 }
             }
             ImGui::SameLine();
@@ -1954,8 +1979,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 s.selected_bricks.clear();
                 s.resizing_brick = false;
                 s.resize_brick_id = 0;
-                if (!saveSetting(s, store, "view_mode", s.view_mode,
-                                 "Режим отображения: вертикальный")) {
+                if (!saveSetting(s, store, "view_mode", s.view_mode)) {
                     s.view_mode = "free";
                 }
                 s.dirty = true;
@@ -1968,8 +1992,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 s.selected_bricks.clear();
                 s.resizing_brick = false;
                 s.resize_brick_id = 0;
-                if (!saveSetting(s, store, "view_mode", s.view_mode,
-                                 "Режим отображения: свободный холст")) {
+                if (!saveSetting(s, store, "view_mode", s.view_mode)) {
                     s.view_mode = "vertical";
                 }
                 s.dirty = true;
@@ -1996,8 +2019,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                         const std::string previous = s.language.code();
                         std::string error;
                         if (s.language.select(language.code, error)) {
-                            if (saveSetting(s, store, "ui_language", language.code,
-                                            "Язык интерфейса: " + language.name)) {
+                            if (saveSetting(s, store, "ui_language", language.code)) {
                                 s.language_error.clear();
                             } else {
                                 std::string revert_error;
@@ -2030,8 +2052,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 s.selected_bricks.clear();
                 s.resizing_brick = false;
                 s.resize_brick_id = 0;
-                if (!saveSetting(s, store, "interaction_mode", s.interaction_mode,
-                                 "Режим управления: копирование кликом")) {
+                if (!saveSetting(s, store, "interaction_mode", s.interaction_mode)) {
                     s.interaction_mode = "select_first";
                 }
             }
@@ -2045,8 +2066,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 s.selected_bricks.clear();
                 s.resizing_brick = false;
                 s.resize_brick_id = 0;
-                if (!saveSetting(s, store, "interaction_mode", s.interaction_mode,
-                                 "Режим управления: выделение первым кликом")) {
+                if (!saveSetting(s, store, "interaction_mode", s.interaction_mode)) {
                     s.interaction_mode = "copy_on_click";
                 }
             }
@@ -2057,8 +2077,7 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                 s.press.setLongPressSeconds(static_cast<float>(s.move_delay_ms) / 1000.0f);
             }
             if (ImGui::IsItemDeactivatedAfterEdit()) {
-                saveSetting(s, store, "move_delay_ms", std::to_string(s.move_delay_ms),
-                            "Задержка перемещения: " + std::to_string(s.move_delay_ms) + " мс");
+                saveSetting(s, store, "move_delay_ms", std::to_string(s.move_delay_ms));
             }
             ImGui::Spacing();
             ImGui::TextUnformatted(s.language.text("Appearance"));
@@ -2129,13 +2148,13 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                             std::string(s.language.text("Snippets exported: ")) +
                             std::to_string(result.count) + "\n" + path;
                         s.transfer_error = false;
-                        store.addLog("transfer", "Экспорт JSON: " + std::to_string(result.count) +
-                                                     " сниппетов в " + path);
+                        logMessagef(s, store, "transfer", "JSON export: %d snippets to %s",
+                                    false, result.count, path.c_str());
                     } else {
                         s.transfer_result = result.error;
                         s.transfer_error = true;
-                        store.addLog("transfer", "Ошибка экспорта JSON в " + path + ": " +
-                                                     result.error, true);
+                        logMessagef(s, store, "transfer", "JSON export to %s failed: %s",
+                                    true, path.c_str(), result.error.c_str());
                     }
                 } else {
                     const transfer::ImportResult result = transfer::importJson(store, path);
@@ -2148,17 +2167,17 @@ void Ui::draw(SnippetStore& store, bool& quit) {
                             s.language.text("\nBookmarks created: ") +
                             std::to_string(result.bookmarks_created) + "\n" + path;
                         s.transfer_error = false;
-                        store.addLog("transfer", "Импорт JSON из " + path + ": добавлено=" +
-                                                     std::to_string(result.added) + ", пропущено=" +
-                                                     std::to_string(result.skipped) + ", новых закладок=" +
-                                                     std::to_string(result.bookmarks_created));
+                        logMessagef(s, store, "transfer",
+                                    "JSON import from %s: added=%d, skipped=%d, new bookmarks=%d",
+                                    false, path.c_str(), result.added, result.skipped,
+                                    result.bookmarks_created);
                         s.bookmarks_dirty = true;
                         s.dirty = true;
                     } else {
                         s.transfer_result = result.error;
                         s.transfer_error = true;
-                        store.addLog("transfer", "Ошибка импорта JSON из " + path + ": " +
-                                                     result.error, true);
+                        logMessagef(s, store, "transfer", "JSON import from %s failed: %s",
+                                    true, path.c_str(), result.error.c_str());
                     }
                 }
             }

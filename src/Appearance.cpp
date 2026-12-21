@@ -56,12 +56,7 @@ bool save(SnippetStore& store, const Settings& s) {
                store.setSetting("ui_text", text) &&
                store.setSetting("ui_font_size", font_size);
     });
-    if (!saved) {
-        return false;
-    }
-    store.addLog("settings", "Сохранены настройки внешнего вида: фон=" + bg + ", текст=" + text +
-                                 ", шрифт=" + font_size + " px");
-    return true;
+    return saved;
 }
 
 ImVec4 mix(const ImVec4& a, const ImVec4& b, float t) {

@@ -119,9 +119,10 @@ void LogsWindow::draw(SnippetStore& store, bool& open, const localization::Catal
                 ImGui::TableNextColumn();
                 ImGui::TextUnformatted(formatTime(entry.created_at).c_str());
                 ImGui::TableNextColumn();
-                ImGui::TextColored(entry.is_error ? red : fg, "%s", entry.level.c_str());
+                ImGui::TextColored(entry.is_error ? red : fg, "%s",
+                                   loc.text(entry.level.c_str()));
                 ImGui::TableNextColumn();
-                ImGui::TextUnformatted(entry.action.c_str());
+                ImGui::TextUnformatted(loc.text(entry.action.c_str()));
                 ImGui::TableNextColumn();
                 if (entry.is_error) {
                     ImGui::TextColored(red, "%s", entry.message.c_str());

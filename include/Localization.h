@@ -31,6 +31,7 @@ public:
 private:
     std::vector<Language> languages_;
     std::string current_code_ = "en";
+    std::filesystem::path directory_;
     std::map<std::string, std::string, std::less<>> strings_;
 };
 

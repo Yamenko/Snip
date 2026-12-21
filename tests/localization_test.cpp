@@ -63,6 +63,19 @@ int main(int argc, char** argv) {
     CHECK(catalog.select("en", error));
     CHECK(std::strcmp(catalog.text("File"), "File") == 0);
 
+    // Сообщения журнала лежат в отдельном подкаталоге logs и подключаются
+    // к выбранному языку, не попадая в список языков.
+    if (fs::exists(languages_dir / "logs" / "ru.json")) {
+        localization::Catalog logs;
+        logs.discover(languages_dir);
+        CHECK(logs.select("ru", error));
+        CHECK(std::strcmp(logs.text("Application started"), "Запуск snip") == 0);
+        CHECK(std::strcmp(logs.text("app"), "Приложение") == 0);
+        CHECK(logs.select("en", error));
+        CHECK(std::strcmp(logs.text("Application started"), "Application started") == 0);
+        CHECK(std::strcmp(logs.text("app"), "Application") == 0);
+    }
+
     // Новый язык добавляется отдельным файлом и находится без пересборки.
     const fs::path temp_dir = fs::temp_directory_path() / "snip_localization_test";
     std::error_code ec;
@@ -72,11 +85,18 @@ int main(int argc, char** argv) {
         std::ofstream file(temp_dir / "xx.json", std::ios::binary | std::ios::trunc);
         file << "\xEF\xBB\xBF" << R"({"language":"Test language","strings":{"File":"Datei","Settings":"Einstellungen"}})";
     }
+    fs::create_directories(temp_dir / "logs", ec);
+    {
+        std::ofstream file(temp_dir / "logs" / "xx.json", std::ios::binary | std::ios::trunc);
+        file << R"({"language":"Test language","strings":{"Log message":"Log-Nachricht"}})";
+    }
     localization::Catalog added;
     added.discover(temp_dir);
     CHECK(containsLanguage(added.languages(), "xx", "Test language"));
+    CHECK(added.languages().size() == 2); // xx + встроенный английский, без logs/*.json
     CHECK(added.select("xx", error));
     CHECK(std::strcmp(added.text("File"), "Datei") == 0);
+    CHECK(std::strcmp(added.text("Log message"), "Log-Nachricht") == 0);
     CHECK(std::strcmp(added.text("Exit"), "Exit") == 0); // нет перевода — английский оригинал
     fs::remove_all(temp_dir, ec);
 

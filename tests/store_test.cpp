@@ -773,6 +773,8 @@ int main() {
         CHECK(store.addBrick(empty) > 0);
 
         CHECK(strutil::utf8Prefix("abcdef", 3) == "abc");
+        CHECK(strutil::format("%s #%d", "Brick", 7) == "Brick #7");
+        CHECK(strutil::format("%d + %d = %d", 2, 3, 5) == "2 + 3 = 5");
         const std::string utf8 = "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82";
         CHECK(strutil::utf8Length(utf8) == 6);
         CHECK(strutil::utf8Prefix(utf8, 2) == "\xD0\xBF\xD1\x80");

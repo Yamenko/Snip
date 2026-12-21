@@ -148,7 +148,6 @@ bool Window::saveState(SnippetStore& store) const {
         return true; // свернуть окно могли в момент выхода — геометрию не портим
     }
     const bool maximized = glfwGetWindowAttrib(handle_, GLFW_MAXIMIZED) == GLFW_TRUE;
-    std::string log_message;
     bool saved = false;
     if (!maximized) {
         int x = 0, y = 0, w = 0, h = 0;
@@ -164,19 +163,10 @@ bool Window::saveState(SnippetStore& store) const {
                    store.setSetting("window_height", std::to_string(logical_h)) &&
                    store.setSetting("window_maximized", "0");
         });
-        log_message = "Сохранена геометрия окна: x=" + std::to_string(x) +
-                      ", y=" + std::to_string(y) +
-                      ", ширина=" + std::to_string(logical_w) +
-                      ", высота=" + std::to_string(logical_h) +
-                      " (логические px)";
     } else {
         saved = store.runInTransaction([&]() -> bool {
             return store.setSetting("window_maximized", "1");
         });
-        log_message = "Сохранено состояние окна: развёрнуто";
-    }
-    if (saved) {
-        store.addLog("window", log_message);
     }
     return saved;
 }

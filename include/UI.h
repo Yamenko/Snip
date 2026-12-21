@@ -5,6 +5,9 @@
 #include <memory>
 
 class SnippetStore;
+namespace localization {
+class Catalog;
+}
 namespace ui_detail {
 struct State;
 }
@@ -12,7 +15,7 @@ struct State;
 // Владеет состоянием между кадрами. Экземпляр должен жить не дольше GuiSession.
 class Ui final {
 public:
-    Ui();
+    explicit Ui(localization::Catalog& language);
     ~Ui();
     Ui(const Ui&) = delete;
     Ui& operator=(const Ui&) = delete;

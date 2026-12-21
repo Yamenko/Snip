@@ -4,6 +4,7 @@
 
 #include <charconv>
 #include <cstddef>
+#include <cstdio>
 #include <string>
 #include <string_view>
 
@@ -50,6 +51,19 @@ inline std::string trim(std::string_view value) {
     }
     const auto end = value.find_last_not_of(" \t\n\r\f\v");
     return std::string(value.substr(begin, end - begin + 1));
+}
+
+// Форматирование коротких сообщений через snprintf. Строки передавать через
+// c_str(): функция не знает их тип и не может преобразовать std::string сама.
+template <typename... Args>
+std::string format(const char* pattern, Args... args) {
+    const int size = std::snprintf(nullptr, 0, pattern, args...);
+    if (size <= 0) {
+        return {};
+    }
+    std::string out(static_cast<std::size_t>(size), '\0');
+    std::snprintf(out.data(), static_cast<std::size_t>(size) + 1, pattern, args...);
+    return out;
 }
 
 inline bool parseInt(std::string_view value, int& result) {
